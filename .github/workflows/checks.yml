@@ -39,9 +39,9 @@ jobs:
       - name: Generated files match their sources
         run: |
           python3 build.py
-          git ls-files --error-unmatch kong.yaml kong.west.yaml > /dev/null
-          if ! git diff --exit-code -- kong.yaml kong.west.yaml; then
-            echo "::error::Run python3 build.py and commit kong.yaml and kong.west.yaml"
+          git ls-files --error-unmatch kong.east.yaml kong.west.yaml > /dev/null
+          if ! git diff --exit-code -- kong.east.yaml kong.west.yaml; then
+            echo "::error::Run python3 build.py and commit kong.east.yaml and kong.west.yaml"
             exit 1
           fi
 
@@ -51,7 +51,7 @@ jobs:
 
       - name: decK files are valid
         run: |
-          deck file validate kong.yaml
+          deck file validate kong.east.yaml
           deck file validate kong.west.yaml
 
       - name: Helm values render
@@ -82,7 +82,7 @@ jobs:
       matrix:
         include:
           - region: east
-            file: kong.yaml
+            file: kong.east.yaml
           - region: west
             file: kong.west.yaml
     runs-on: ubuntu-latest

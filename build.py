@@ -13,8 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REGIONS = {
-    "kong.yaml": "kong-dp-east",       # east
-    "kong.west.yaml": "kong-dp-west",  # west
+    "kong.east.yaml": "kong-dp-east",
+    "kong.west.yaml": "kong-dp-west",
 }
 CONTROL_PLANE = "  control_plane_name: kong-dp-east"
 MARKER = re.compile(r'^(\s*- )"@(lua/[\w./-]+\.lua)"\s*$')
