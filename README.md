@@ -441,7 +441,7 @@ A consumer is one calling application, not a person. A group is a tier that shar
 | `kong-api` | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` | `gold` |
 | `reports-app` | `6763401a-61a3-4ab9-8157-e03daa93a9a4` | `silver` |
 
-A plugin with `consumer_group: gold` runs only for consumers in that group. Today each tier only
+A plugin with `consumer_group: gold` runs only for consumers in that group. For now, each tier only
 adds an `X-Tier` response header, which makes the matching visible. Rate limits per tier are the
 next step.
 
@@ -538,7 +538,7 @@ sleep 10; regions                                                            # a
 
 HAProxy probes every 3 seconds and changes a node's state after two consecutive results.
 
-### Verification status (22 December 2026)
+### Verification status
 
 | Behaviour | Status |
 |---|---|
@@ -596,13 +596,19 @@ done
 
 ### Certificate and secret expiry
 
-| Item | Expires | To renew |
+| Item | Valid for | To renew |
 |---|---|---|
-| `tls.crt` (east) | 22 Dec 2036 | Register a new certificate in `kong-dp-east`, update the Kubernetes secret, restart Kong |
-| `tls-west.crt` (west) | 21 Dec 2029 | Move the old pair away, run `setup-west.sh`, update the Kubernetes secret, restart Kong |
-| `lb.crt` (HAProxy) | 22 Dec 2027 | Repeat section 4.7 |
-| Entra client secret | One year after creation by default | `az ad app credential reset`, then update every caller |
+| `tls.crt` (east) | 10 years | Register a new certificate in `kong-dp-east`, update the Kubernetes secret, restart Kong |
+| `tls-west.crt` (west) | 3 years | Move the old pair away, run `setup-west.sh`, update the Kubernetes secret, restart Kong |
+| `lb.crt` (HAProxy) | 1 year | Repeat section 4.7 |
+| Entra client secrets | 1 year by default | `az ad app credential reset`, then update every caller |
 | Konnect token in GitHub | Set when created | `gh secret set KONNECT_TOKEN` |
+
+To see when each certificate expires:
+
+```bash
+for c in tls.crt tls-west.crt lb.crt; do echo "$c: $(openssl x509 -in $c -noout -enddate)"; done
+```
 
 Renew one region at a time so the other keeps serving.
 
