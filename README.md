@@ -3,7 +3,7 @@
 Reference implementation of a Kong Gateway 3.16 hybrid deployment. Konnect hosts the
 control planes, one per region. Two self-managed data planes run on separate Minikube clusters
 that stand in for the regions, behind an HAProxy load balancer. Microsoft Entra ID issues the
-tokens and Kong validates them.
+tokens. Kong validates them, maps each calling app to a consumer, and applies rules by tier.
 
 Everything is declarative. decK applies the gateway configuration, GitHub Actions checks it and
 deploys it one region at a time, and Terraform manages the control planes and the Entra ID app.
@@ -69,6 +69,7 @@ Properties that matter to the design:
 | Namespace / Helm release | `kong` / `kong` |
 | Entra tenant ID | `d2b71c13-af02-4110-8fba-7459cec3dd52` |
 | Entra app (client) ID | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` (`kong-api`) |
+| Calling apps | `kong-api` (gold), `reports-app` `6763401a-61a3-4ab9-8157-e03daa93a9a4` (silver) |
 
 These are identifiers, not credentials. Treat the repository as private anyway.
 
@@ -82,19 +83,22 @@ Plugins run by priority, not by their order in the file.
 |---|---|---|---|---|
 | 1 | `pre-function` | access | Validates `X-Client-Name`; defaults it to `unknown` | `400` |
 | 2 | `correlation-id` | access | Keeps the caller's `X-Correlation-ID` or generates a UUID | |
-| 3 | `openid-connect` | access | Checks JWT signature, issuer, expiry and audience | `401` |
+| 3 | `openid-connect` | access | Checks JWT signature, issuer, expiry and audience, then finds the consumer for the calling app | `401` bad token, `403` unknown app |
 | 4 | `post-function` | access | Removes `Authorization`; captures the request body | |
 | | *upstream call* | | | |
 | 5 | `correlation-id` | header_filter | Returns the ID to the caller | |
-| 6 | `post-function` | header_filter | Adds `X-Processed-By` | |
-| 7 | `post-function` | body_filter | Captures the response body | |
-| 8 | `file-log` | log | Writes one JSON entry to stdout | |
+| 6 | `response-transformer` | header_filter | Adds `X-Tier` for the consumer's group | |
+| 7 | `post-function` | header_filter | Adds `X-Processed-By` | |
+| 8 | `post-function` | body_filter | Captures the response body | |
+| 9 | `file-log` | log | Writes one JSON entry to stdout | |
 
 Consequences:
 
 - `pre-function` runs before authentication. Treat all its input as untrusted.
 - A `400` from `pre-function` happens before a correlation ID is assigned.
-- The `Authorization` header stops at the gateway. Upstreams do not receive it.
+- The `Authorization` header stops at the gateway. Upstreams do not receive it. They get the
+  caller's identity in `X-Consumer-Username`, `X-Consumer-Custom-Id` and `X-Consumer-Id` instead.
+- A valid token is not enough. An app that is not registered as a consumer is refused.
 - HAProxy adds `X-Region` to every response, showing which data plane answered.
 
 ---
@@ -103,7 +107,7 @@ Consequences:
 
 | Path | Purpose | Edit | Commit |
 |---|---|---|---|
-| `kong.template.yaml` | Services, routes and plugins, with `@lua/...` placeholders | Yes | Yes |
+| `kong.template.yaml` | Services, routes, consumers, groups and plugins, with `@lua/...` placeholders | Yes | Yes |
 | `lua/pre-access.lua` | `pre-function`, access phase | Yes | Yes |
 | `lua/post-access.lua` | `post-function`, access phase | Yes | Yes |
 | `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
@@ -292,6 +296,32 @@ plugin's `config`:
       - "@lua/post-log.lua"
 ```
 
+### Onboarding a calling app
+
+1. Register the app in Entra ID and note its ID:
+
+   ```bash
+   CALLER_ID=$(az ad app create --display-name my-app --sign-in-audience AzureADMyOrg --query appId -o tsv)
+   az ad sp create --id $CALLER_ID --query displayName -o tsv
+   echo "$CALLER_ID"
+   ```
+
+2. Add it under `consumers` in `kong.template.yaml`, in the right tier:
+
+   ```yaml
+   - username: my-app
+     custom_id: <CALLER_ID>
+     groups:
+     - name: silver
+   ```
+
+3. Run `python3 build.py`, open a pull request, and deploy each region.
+4. Create its secret with `az ad app credential reset --id <CALLER_ID>` and hand it over securely.
+
+To change an app's tier, edit its group. To revoke it, remove the consumer: the app then gets
+`403`, even with a token that is still valid. Removing one is a deletion, so the deployment needs
+`allow_deletes`. Until both regions are deployed, the app still works in the other one.
+
 ### CI/CD
 
 GitHub Actions covers the gateway configuration in Konnect. It does not touch the data
@@ -330,8 +360,8 @@ with its Enterprise plan. To roll back, revert the commit, merge, and deploy eac
 | Tool | Owns |
 |---|---|
 | Terraform | Konnect control planes, Entra ID application and service principal. Later AKS and Front Door. |
-| decK | Services, routes, plugins and Lua |
-| Neither (manual) | Client secrets, data plane certificates, Helm, HAProxy |
+| decK | Services, routes, consumers, groups, plugins and Lua |
+| Neither (manual) | Calling apps such as `reports-app`, client secrets, data plane certificates, Helm, HAProxy |
 
 Never let both tools manage the same object.
 
@@ -398,6 +428,22 @@ to zero and HAProxy sends all traffic to the other.
 | `auth_methods` | `bearer` | All nine methods were enabled at first, which made Kong redirect to a login page (`302`) |
 | `audience_required` | App (client) ID | Rejects tenant tokens issued for other APIs |
 | `audience` | unset | Only adds a request parameter. It does not validate tokens. |
+| `consumer_claims` | `[[azp]]` | The token field holding the calling app's ID. Each entry is a path, hence the nesting. |
+| `consumer_by` | `custom_id` | Matches that ID only, never a display name |
+| `consumer_optional` | `false` | Refuses apps that have no consumer |
+
+### Consumers and groups
+
+A consumer is one calling application, not a person. A group is a tier that shares rules.
+
+| Consumer | `custom_id` (Entra app ID) | Group |
+|---|---|---|
+| `kong-api` | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` | `gold` |
+| `reports-app` | `6763401a-61a3-4ab9-8157-e03daa93a9a4` | `silver` |
+
+A plugin with `consumer_group: gold` runs only for consumers in that group. Today each tier only
+adds an `X-Tier` response header, which makes the matching visible. Rate limits per tier are the
+next step.
 
 ### pre-function and post-function
 
@@ -440,6 +486,9 @@ TOKEN=$(curl -s -X POST "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.
   | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("access_token") or d)')
 ```
 
+For `reports-app`, use its ID as `client_id` with its own secret. Keep the same `scope`, because
+that names the API being called.
+
 To issue a new secret (**this invalidates the current one**, including in Postman):
 
 ```bash
@@ -456,6 +505,9 @@ az ad app credential reset --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb --query pas
 | 4 | `GET /httpbin/get`, valid token | `200`, `X-Processed-By`, no `Authorization` in the echoed headers |
 | 5 | `POST /httpbin/post`, valid token, JSON body | `200`, both bodies in the log |
 | 6 | Any request with `X-Correlation-ID: test-123` | Same ID in the response and the log |
+| 7 | `GET /httpbin/get`, `kong-api` token | `200`, `X-Tier: gold`, `X-Consumer-Username: kong-api` |
+| 8 | `GET /httpbin/get`, `reports-app` token | `200`, `X-Tier: silver`, `X-Consumer-Username: reports-app` |
+| 9 | `GET /httpbin/get`, token from an app that is not a consumer | `403` |
 
 ```bash
 BASE=https://localhost:9443
@@ -493,9 +545,13 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | Token enforcement: `401` without a token, `200` with one | Confirmed on the gateway |
 | Traffic alternating between east and west | Confirmed on the gateway |
 | `/health` live in both regions | Confirmed (HAProxy routes only to nodes that pass it) |
-| Failover, recovery and HTTPS on HAProxy | Confirmed with mock gateways only |
+| HTTPS on HAProxy | Confirmed on the gateway |
+| Failover and recovery | Confirmed with mock gateways only |
 | Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
-| Custom functions, combined log entry, correlation ID | Lua logic tested outside Kong; end-to-end results not recorded |
+| Token removed before the upstream; `X-Client-Name` and correlation ID passed on | Confirmed on the gateway |
+| `kong-api` matched to its consumer, identity headers sent upstream | Confirmed on the gateway |
+| `X-Tier` headers, `reports-app` access, `403` for unknown apps | Configured; results not recorded |
+| `400` for a bad client name, combined log entry | Lua logic tested outside Kong; end-to-end results not recorded |
 | West data plane connected to `kong-dp-west` | Configured; connection not recorded |
 | Deploy to Konnect workflow, one region at a time | Written and linted; no completed run recorded |
 | Terraform import of existing resources | Written; not yet applied, so there is no state file |
@@ -563,6 +619,8 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `426 Upgrade Required` | HTTP sent to a route that is HTTPS only | Use HTTPS |
 | `302` to Microsoft | `auth_methods` is not limited to `bearer` | Sync that region's generated file |
 | `401` with a token | Token expired, or wrong audience | Request a new token |
+| `403` with a valid token | The calling app has no consumer in that region | Check `azp` in the token against `custom_id`; deploy both regions |
+| `X-Tier` or access differs between requests | Only one region has the latest configuration | Check `X-Region`, then deploy the other region |
 | `405` HTML page | Response from httpbin: method and path do not match | GET `/get`, POST `/post` |
 | `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
 | `AADSTS7000215` | Wrong or replaced secret, or no Postman environment selected | Update the stored secret |
@@ -583,6 +641,7 @@ docker rm -f kong-lb
 minikube delete -p kong-west
 minikube delete -p kong-east
 az ad app delete --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
+az ad app delete --id 6763401a-61a3-4ab9-8157-e03daa93a9a4
 az group delete --name rg-kong
 ```
 
@@ -600,6 +659,7 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Hybrid mode with Konnect | No control plane or database to operate; traffic stays on our nodes | Depends on Konnect for changes |
 | Minikube instead of AKS, for now | The subscription had 0 vCPU quota for `Standard_D2s_v5` in `eastus2`, and no `D2s` size was available there | No real infrastructure isolation |
 | JWT validation at the gateway | Stateless and fast; no call to Entra per request | A token stays valid until it expires |
+| Consumer required for every caller | Known callers only; each can be tiered or revoked at the gateway | Each new app needs a configuration change and a deployment |
 | Lua files plus a build step | Reviewable code, kept apart from configuration | One extra step before each sync |
 | Lua rather than Python plugins | Kong's documentation is inconsistent on Python plugin support with Konnect | Heavier logic needs a separate service |
 | One combined log entry per request | No request/response joining; includes latencies | Written only when the request completes |
@@ -615,14 +675,15 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 |---|---|---|
 | Bodies are logged | Personal data or credentials in logs | Remove capture from `post-access.lua` and the `body_filter` block, or mask fields |
 | Tokens are also accepted in the query string and body (`bearer_token_param_type`) | Tokens can reach logs and upstreams; only the `Authorization` header is removed | Set it to `header` only |
-| No role or scope check | Other apps in the tenant may be able to obtain a valid token | Define an app role and set `roles_required` |
-| One Entra app is both API and client | Callers cannot be revoked individually | Register one app per caller |
+| No role or scope check | A registered app can call every route and method | Define app roles, set `roles_required`, or restrict routes by group |
+| `kong-api` is both the API and a caller | Its secret and access cannot be managed separately from the API | Give that caller its own app, then remove the `kong-api` consumer |
+| `reports-app` is not in Terraform | It can drift or be lost | Add calling apps to `terraform/main.tf`, without their secrets |
 | HAProxy does not forward the client address | Logs show the load balancer's IP | Add `option forwardfor`, then set `trusted_ips` and `real_ip_header` in Kong |
 | Certificate verification is off between HAProxy and Kong | No protection against interception | Use trusted certificates |
 | Terraform is not checked in CI | A broken file is found only when planning | Add `terraform fmt -check` and `terraform validate` to Checks |
 | Terraform state in Git has no locking | Two applies could conflict | Move to Azure Storage or HCP Terraform before a second person applies |
 | No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
-| No rate limiting | Exposed to abuse | Add rate limiting; share a Redis if limits must be global |
+| No rate limiting | Exposed to abuse | Add limits per consumer group; share a Redis if limits must be global |
 
 ---
 
