@@ -1,0 +1,519 @@
+# Kong Hybrid Gateway: Konnect control plane, self-managed data planes
+
+Reference implementation of a Kong Gateway 3.16 hybrid deployment. Konnect hosts the
+control plane. Two self-managed data planes run on separate Minikube clusters that stand
+in for two regions, behind an HAProxy load balancer. Microsoft Entra ID issues the tokens,
+Kong validates them, and gateway configuration is declarative and applied with decK.
+
+**Scope:** local proof of concept on macOS. It demonstrates behaviour, not production
+availability: everything shares one laptop. See [Production target](#10-production-target).
+
+**Contents:**
+[1 Architecture](#1-architecture) ·
+[2 Request lifecycle](#2-request-lifecycle) ·
+[3 Repository](#3-repository) ·
+[4 Build](#4-build-from-scratch) ·
+[5 Configuration workflow](#5-configuration-workflow) ·
+[6 Plugins](#6-plugin-reference) ·
+[7 Verification](#7-verification) ·
+[8 Operations](#8-operations) ·
+[9 Decisions and gaps](#9-design-decisions-and-known-gaps) ·
+[10 Production](#10-production-target)
+
+---
+
+## 1. Architecture
+
+![Kong hybrid gateway: a client gets a token from Entra ID and calls HAProxy, which balances across the east and west Kong data planes. Both take configuration from Konnect and proxy to httpbin.](docs/architecture.svg)
+
+| Component | Role | Production equivalent |
+|---|---|---|
+| Konnect | Configuration, telemetry, node inventory. Not in the request path. | Same |
+| Kong data plane | TLS termination, authentication, policy, proxying, logging | Kong on AKS, one cluster per region |
+| HAProxy | Health checks, round robin, failover | Azure Front Door |
+| Entra ID | Token issuer (OAuth 2.0 client credentials) | Same |
+| httpbin | Sample upstream | Your APIs |
+
+Properties that matter to the design:
+
+- **Data planes are stateless.** JWTs are validated locally against Entra's published
+  signing keys, so there is no shared session and any node can serve any request.
+- **The control plane is not a runtime dependency.** Running nodes keep serving from their
+  cached configuration if Konnect is unreachable. New nodes start without a cache; see
+  [Production target](#10-production-target).
+- **Both regions share one control plane**, so a configuration change reaches both at once.
+
+### Endpoints
+
+| Address | Target | Notes |
+|---|---|---|
+| `https://localhost:9443` | Both regions, through HAProxy | Default. Self-signed certificate. |
+| `http://localhost:9080` | Both regions, through HAProxy | Plain HTTP, loopback only |
+| `http://localhost:9404` | HAProxy status page | Loopback only |
+| `https://localhost:8443` | East only | Needs `kubectl port-forward` |
+
+### Identifiers
+
+| Item | Value |
+|---|---|
+| Konnect control plane | `kong-dp` |
+| Control plane endpoint | `fadbc7266a.us.cp.konghq.com:443` |
+| Telemetry endpoint | `fadbc7266a.us.tp.konghq.com:443` |
+| Kubernetes contexts | `minikube` (east), `kong-west` (west) |
+| Namespace / Helm release | `kong` / `kong` |
+| Entra tenant ID | `d2b71c13-af02-4110-8fba-7459cec3dd52` |
+| Entra app (client) ID | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` (`kong-api`) |
+
+These are identifiers, not credentials. Treat the repository as private anyway.
+
+---
+
+## 2. Request lifecycle
+
+Plugins run by priority, not by their order in the file.
+
+| Step | Plugin | Phase | Behaviour | Rejects with |
+|---|---|---|---|---|
+| 1 | `pre-function` | access | Validates `X-Client-Name`; defaults it to `unknown` | `400` |
+| 2 | `correlation-id` | access | Keeps the caller's `X-Correlation-ID` or generates a UUID | |
+| 3 | `openid-connect` | access | Checks JWT signature, issuer, expiry and audience | `401` |
+| 4 | `post-function` | access | Removes `Authorization`; captures the request body | |
+| | *upstream call* | | | |
+| 5 | `correlation-id` | header_filter | Returns the ID to the caller | |
+| 6 | `post-function` | header_filter | Adds `X-Processed-By` | |
+| 7 | `post-function` | body_filter | Captures the response body | |
+| 8 | `file-log` | log | Writes one JSON entry to stdout | |
+
+Consequences:
+
+- `pre-function` runs before authentication. Treat all its input as untrusted.
+- A `400` from `pre-function` happens before a correlation ID is assigned.
+- The `Authorization` header stops at the gateway. Upstreams do not receive it.
+- HAProxy adds `X-Region` to every response, showing which data plane answered.
+
+---
+
+## 3. Repository
+
+| Path | Purpose | Edit | Commit |
+|---|---|---|---|
+| `kong.template.yaml` | Services, routes and plugins, with `@lua/...` placeholders | Yes | Yes |
+| `lua/pre-access.lua` | `pre-function`, access phase | Yes | Yes |
+| `lua/post-access.lua` | `post-function`, access phase | Yes | Yes |
+| `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
+| `lua/post-body-filter.lua` | `post-function`, body_filter phase | Yes | Yes |
+| `build.py` | Inlines the Lua into the template | Rarely | Yes |
+| `kong.yaml` | **Generated.** The only file to sync. | No | Yes |
+| `values.yaml` | Helm values shared by both data planes | Yes | Yes |
+| `haproxy.cfg` | Load balancer configuration | Yes | Yes |
+| `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
+| `tls.crt`, `tls.key` | Data plane client certificate for Konnect mTLS | No | **Never** |
+| `lb.crt`, `lb.key`, `lb.pem` | Self-signed certificate for HAProxy | No | **Never** |
+| `*.original.yaml` | Snapshots taken before each change, for rollback | No | No |
+| `backup.yaml` | **Superseded.** Lacks logging, correlation ID and health route. | No | Remove |
+| `FUNCTIONS.md` | **Superseded** by this document | No | Remove |
+
+`.gitignore` already excludes the certificates, keys and `*.original.yaml`.
+
+---
+
+## 4. Build from scratch
+
+Prerequisites: macOS, Homebrew, a Konnect account whose plan includes `openid-connect`,
+permission to register apps in Entra ID, and Docker Desktop with at least 8 GB of memory.
+
+Run everything from the project directory.
+
+### 4.1 Tools
+
+```bash
+brew install azure-cli minikube kubernetes-cli helm
+brew install --cask docker
+brew tap kong/deck && brew install deck
+helm repo add kong https://charts.konghq.com && helm repo update
+```
+
+### 4.2 Data plane certificate
+
+In Konnect, create a data plane node and save the generated pair as `tls.crt` and `tls.key`.
+
+```bash
+chmod 600 tls.key
+openssl x509 -in tls.crt -noout -subject -dates
+```
+
+### 4.3 East data plane
+
+```bash
+minikube start --driver=docker --cpus=4 --memory=4096
+kubectl --context minikube create namespace kong
+kubectl --context minikube create secret tls kong-cluster-cert -n kong \
+  --cert=./tls.crt --key=./tls.key
+helm upgrade --install kong kong/kong -n kong --kube-context minikube -f values.yaml \
+  --set replicaCount=1 --set proxy.type=NodePort --set proxy.tls.nodePort=30443
+```
+
+### 4.4 West data plane
+
+```bash
+minikube start -p kong-west --driver=docker --cpus=2 --memory=3072
+kubectl --context kong-west create namespace kong
+kubectl --context kong-west create secret tls kong-cluster-cert -n kong \
+  --cert=./tls.crt --key=./tls.key
+helm upgrade --install kong kong/kong -n kong --kube-context kong-west -f values.yaml \
+  --set replicaCount=1 --set proxy.type=NodePort --set proxy.tls.nodePort=30443
+kubectl config use-context minikube
+```
+
+The `--set` flags override `values.yaml`, which defaults to two replicas. Pass them on every
+upgrade of these clusters, or HAProxy loses its fixed port.
+
+Changes to the values Konnect generates:
+
+| Setting | Change | Reason |
+|---|---|---|
+| `cluster_control_plane` | Added `:443` | Makes the port explicit |
+| `cluster_server_name` | Added | Makes the TLS server name explicit |
+| `resources.requests` | 250m CPU, 512Mi (from 1 CPU, 2Gi) | Fits Minikube. Restore for production. |
+
+### 4.5 Entra ID application
+
+Needed once per tenant. For a new tenant, also update `issuer`, `client_id` and
+`audience_required` in `kong.template.yaml`.
+
+```bash
+az login
+TENANT_ID=$(az account show --query tenantId -o tsv)
+APP_ID=$(az ad app create --display-name kong-api --sign-in-audience AzureADMyOrg --query appId -o tsv)
+OBJ_ID=$(az ad app show --id $APP_ID --query id -o tsv)
+
+az ad app update --id $APP_ID --identifier-uris "api://$APP_ID"
+az rest --method PATCH \
+  --uri "https://graph.microsoft.com/v1.0/applications/$OBJ_ID" \
+  --headers "Content-Type=application/json" \
+  --body '{"api":{"requestedAccessTokenVersion":2}}'
+az ad sp create --id $APP_ID
+```
+
+`requestedAccessTokenVersion: 2` matters: v1 tokens carry a different issuer and would fail
+validation against the v2.0 issuer configured in Kong.
+
+### 4.6 Gateway configuration
+
+Follow [Configuration workflow](#5-configuration-workflow) to build and sync `kong.yaml`.
+Do this before starting HAProxy, whose health checks need the `/health` route.
+
+### 4.7 Load balancer
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+  -keyout lb.key -out lb.crt -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+cat lb.crt lb.key > lb.pem
+chmod 644 lb.pem haproxy.cfg
+
+docker create --name kong-lb --network minikube \
+  -p 127.0.0.1:9443:8443 -p 127.0.0.1:9080:8080 -p 127.0.0.1:9404:8404 \
+  -v "$PWD/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
+  -v "$PWD/lb.pem:/usr/local/etc/haproxy/lb.pem:ro" haproxy:lts
+docker network connect kong-west kong-lb
+docker start kong-lb
+```
+
+The container joins both Minikube Docker networks, so it reaches each cluster by container
+name without port-forwarding.
+
+---
+
+## 5. Configuration workflow
+
+```
+lua/*.lua + kong.template.yaml --build.py--> kong.yaml --deck sync--> Konnect --> data planes
+```
+
+```bash
+read -s "DECK_KONNECT_TOKEN?Konnect token: "; export DECK_KONNECT_TOKEN
+export DECK_KONNECT_ADDR="https://us.api.konghq.com"
+
+python3 build.py
+deck gateway diff kong.yaml
+deck gateway sync kong.yaml
+```
+
+Rules:
+
+- **`sync` is authoritative.** It deletes any entity in `kong-dp` that is not in `kong.yaml`,
+  including changes made in the Konnect UI. Review every diff.
+- **Never sync `backup.yaml`.** It would remove logging, correlation IDs and `/health`, and
+  the missing health route would take both regions out of HAProxy.
+- `build.py` checks that the Lua files exist and are not empty. It does not check Lua syntax.
+- The `@lua/...` placeholder belongs to `build.py`. decK does not understand it.
+
+To add a phase, create the file (for example `lua/post-log.lua`) and reference it under the
+plugin's `config`:
+
+```yaml
+      log:
+      - "@lua/post-log.lua"
+```
+
+### Rollback
+
+Take a snapshot before each change, and sync it to revert:
+
+```bash
+cp kong.yaml before-my-change.original.yaml
+deck gateway sync before-my-change.original.yaml
+```
+
+Snapshots older than `/health` (everything currently in the folder) also remove that route.
+If you sync one, HAProxy will mark both regions down. Then revert `kong.template.yaml` and
+`lua/` too, or the next build will reintroduce the change.
+
+---
+
+## 6. Plugin reference
+
+### openid-connect
+
+| Setting | Value | Why |
+|---|---|---|
+| `issuer` | `https://login.microsoftonline.com/<TENANT_ID>/v2.0` | Discovery and issuer check |
+| `auth_methods` | `bearer` | All nine methods were enabled at first, which made Kong redirect to a login page (`302`) |
+| `audience_required` | App (client) ID | Rejects tenant tokens issued for other APIs |
+| `audience` | unset | Only adds a request parameter. It does not validate tokens. |
+
+### pre-function and post-function
+
+Lua only, running in Kong's sandbox. Call `kong.response.exit` only in the access phase.
+Anyone who can edit these plugins can run code on the gateway, so restrict that permission.
+Prefer a bundled plugin where one exists.
+
+### correlation-id
+
+`X-Correlation-ID`, UUID generator, echoed to the caller and logged as `correlation_id`.
+Callers can supply any value, so it is for tracing only and is not guaranteed unique. Use
+`X-Kong-Request-Id` when you need an identifier the caller cannot choose.
+
+### file-log
+
+One JSON entry per request on stdout, holding request, response, latencies, route and
+service. `Authorization` and `Cookie` headers are removed. Bodies are truncated to 2,000
+characters.
+
+### request-termination on `/health`
+
+Returns `200` without contacting an upstream. It proves that the node is up and has loaded
+its configuration. It says nothing about the health of the backend.
+
+---
+
+## 7. Verification
+
+### Get a token
+
+```bash
+TENANT_ID=d2b71c13-af02-4110-8fba-7459cec3dd52
+APP_ID=f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
+read -s "CLIENT_SECRET?Client secret: "
+
+TOKEN=$(curl -s -X POST "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" \
+  -d grant_type=client_credentials -d client_id=$APP_ID \
+  --data-urlencode "client_secret=$CLIENT_SECRET" \
+  --data-urlencode "scope=api://$APP_ID/.default" \
+  | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("access_token") or d)')
+```
+
+To issue a new secret (**this invalidates the current one**, including in Postman):
+
+```bash
+az ad app credential reset --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb --query password -o tsv | tr -d '\n' | pbcopy
+```
+
+### Test matrix
+
+| # | Request | Expected |
+|---|---|---|
+| 1 | `GET /health` | `200` |
+| 2 | `GET /httpbin/get`, no token | `401` |
+| 3 | `GET /httpbin/get`, `X-Client-Name: bad name!` | `400` |
+| 4 | `GET /httpbin/get`, valid token | `200`, `X-Processed-By`, no `Authorization` in the echoed headers |
+| 5 | `POST /httpbin/post`, valid token, JSON body | `200`, both bodies in the log |
+| 6 | Any request with `X-Correlation-ID: test-123` | Same ID in the response and the log |
+
+```bash
+BASE=https://localhost:9443
+code() { curl -sk -o /dev/null -w "%{http_code}\n" "$@"; }
+
+code $BASE/health
+code $BASE/httpbin/get
+code $BASE/httpbin/get -H "X-Client-Name: bad name!"
+code $BASE/httpbin/get -H "Authorization: Bearer $TOKEN"
+code -X POST $BASE/httpbin/post -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -H "X-Correlation-ID: test-123" -d '{"order": 123}'
+```
+
+Expected output: `200`, `401`, `400`, `200`, `200`.
+
+### Failover
+
+```bash
+regions() { for i in {1..6}; do curl -sk -o /dev/null -D - https://localhost:9443/httpbin/get | grep -i x-region; done; }
+
+regions                                                                      # alternates
+kubectl --context kong-west scale deployment/kong-kong -n kong --replicas=0
+sleep 10; regions                                                            # east only
+kubectl --context kong-west scale deployment/kong-kong -n kong --replicas=1
+kubectl --context kong-west rollout status deployment/kong-kong -n kong
+sleep 10; regions                                                            # alternates
+```
+
+HAProxy probes every 3 seconds and changes a node's state after two consecutive results.
+
+### Verification status (22 December 2026)
+
+| Behaviour | Status |
+|---|---|
+| Token enforcement: `401` without a token, `200` with one | Confirmed on the gateway |
+| Traffic alternating between east and west | Confirmed on the gateway |
+| `/health` live in both regions | Confirmed (HAProxy routes only to nodes that pass it) |
+| Failover, recovery and HTTPS on HAProxy | Confirmed with mock gateways only |
+| Custom functions, combined log entry, correlation ID | Lua logic tested outside Kong; end-to-end results not recorded |
+
+Run the test matrix and the failover test to close the last two rows.
+
+### Postman
+
+Turn off SSL certificate verification for local use, and keep `client_secret` in an
+environment variable. Add this post-response script to the token request:
+
+```javascript
+pm.environment.set("access_token", pm.response.json().access_token);
+```
+
+Then call `https://localhost:9443/httpbin/post` with `Authorization: Bearer {{access_token}}`.
+
+---
+
+## 8. Operations
+
+### Stop and start
+
+```bash
+docker stop kong-lb; minikube stop -p kong-west; minikube stop
+
+# With Docker Desktop running:
+minikube start; minikube start -p kong-west; docker start kong-lb
+kubectl config use-context minikube
+```
+
+### Logs
+
+Entries are on whichever region served the request, so search both:
+
+```bash
+for c in minikube kong-west; do
+  echo "== $c"
+  kubectl --context $c logs -n kong -l app.kubernetes.io/name=kong --tail=200 | grep '"test-123"'
+done
+```
+
+### Active-passive
+
+Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker restart kong-lb`.
+
+### Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| `ECONNREFUSED` on 8443 | Port-forward stopped; it dies when its pod is replaced | Use 9443, or restart port-forward |
+| `WRONG_VERSION_NUMBER` | HTTPS sent to 9080, which is HTTP | Use `https://localhost:9443` |
+| `426 Upgrade Required` | HTTP sent to a route that is HTTPS only | Use HTTPS |
+| `302` to Microsoft | `auth_methods` is not limited to `bearer` | Sync `kong.yaml` |
+| `401` with a token | Token expired, or wrong audience | Request a new token |
+| `405` HTML page | Response from httpbin: method and path do not match | GET `/get`, POST `/post` |
+| `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
+| `AADSTS7000215` | Wrong or replaced secret, or no Postman environment selected | Update the stored secret |
+| `500` | Usually a Lua error | Check the pod logs in both regions |
+| Pod `Pending` | Not enough CPU or memory | `kubectl describe pod`, then raise Docker's limits |
+
+### Remove everything
+
+**These commands are destructive.**
+
+```bash
+docker rm -f kong-lb
+minikube delete -p kong-west
+minikube delete
+az ad app delete --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
+az group delete --name rg-kong
+```
+
+Then delete `kong-dp` in Konnect if it is no longer needed.
+
+---
+
+## 9. Design decisions and known gaps
+
+### Decisions
+
+| Decision | Rationale | Trade-off |
+|---|---|---|
+| Hybrid mode with Konnect | No control plane or database to operate; traffic stays on our nodes | Depends on Konnect for changes |
+| Minikube instead of AKS, for now | The subscription had 0 vCPU quota for `Standard_D2s_v5` in `eastus2`, and no `D2s` size was available there | No real infrastructure isolation |
+| JWT validation at the gateway | Stateless and fast; no call to Entra per request | A token stays valid until it expires |
+| Lua files plus a build step | Reviewable code, kept apart from configuration | One extra step before each sync |
+| Lua rather than Python plugins | Kong's documentation is inconsistent on Python plugin support with Konnect | Heavier logic needs a separate service |
+| One combined log entry per request | No request/response joining; includes latencies | Written only when the request completes |
+| HAProxy as a stand-in for Front Door | Runs locally with the same health-check and failover model | It is itself a single point of failure |
+
+### Known gaps
+
+| Gap | Risk | Remediation |
+|---|---|---|
+| Bodies are logged | Personal data or credentials in logs | Remove capture from `post-access.lua` and the `body_filter` block, or mask fields |
+| Tokens are also accepted in the query string and body (`bearer_token_param_type`) | Tokens can reach logs and upstreams; only the `Authorization` header is removed | Set it to `header` only |
+| No role or scope check | Other apps in the tenant may be able to obtain a valid token | Define an app role and set `roles_required` |
+| One Entra app is both API and client | Callers cannot be revoked individually | Register one app per caller |
+| HAProxy does not forward the client address | Logs show the load balancer's IP | Add `option forwardfor`, then set `trusted_ips` and `real_ip_header` in Kong |
+| Both regions share one mTLS certificate | A leak affects both | Issue one per region |
+| Certificate verification is off between HAProxy and Kong | No protection against interception | Use trusted certificates |
+| No rate limiting | Exposed to abuse | Add rate limiting; share a Redis if limits must be global |
+
+---
+
+## 10. Production target
+
+```
+Clients --> Azure Front Door (TLS, WAF, health probes)
+                 |                          |
+          Region A: AKS              Region B: AKS
+          Kong, 3+ pods, 3 zones     Kong, 3+ pods, 3 zones
+          Regional backends          Regional backends
+```
+
+| Area | Requirement |
+|---|---|
+| Compute | At least three nodes per region across availability zones. Size each region for the full load. |
+| Kong | 3+ replicas, autoscaling, disruption budget, zone spreading, original CPU and memory requests |
+| Edge | Front Door with equal priority and weight for active-active; origins accept traffic only from it |
+| Secrets | Azure Key Vault for certificates and credentials; one data plane certificate per region |
+| Config rollout | CI pipeline running `build.py`, `deck diff`, approval, `deck sync`. Consider one control plane per region so a bad change cannot reach both at once. |
+| Konnect outage | Configure Kong's fallback configuration storage (Azure Blob is supported) so new pods can start without the control plane |
+| Observability | Ship logs from both regions to one platform, tagged with the region |
+| Data | Backends and databases must also run in both regions, or gateway redundancy adds little |
+
+Suggested order: one region across three zones, then a second region once the backends
+support it.
+
+Before creating AKS clusters, check quota **and** SKU availability. They are separate limits:
+
+```bash
+az vm list-usage -l <REGION> -o table
+az vm list-skus -l <REGION> --size Standard_D2 --resource-type virtualMachines --query "[].name" -o tsv
+```
+
+References:
+[Kong hybrid mode](https://developer.konghq.com/gateway/hybrid-mode/),
+[Kong control plane outage management](https://developer.konghq.com/gateway/cp-outage/),
+[AKS active-active](https://learn.microsoft.com/azure/aks/active-active-solution).

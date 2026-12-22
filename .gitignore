@@ -1,0 +1,27 @@
+# Certificates and private keys
+*.key
+*.crt
+*.pem
+*.p12
+*.pfx
+
+# Config backups (may contain secrets)
+*.original.yaml
+
+# Local secrets
+.env
+.env.*
+!.env.example
+*.secret
+
+# Postman environments (may contain the client secret)
+*.postman_environment.json
+
+# Kubernetes credentials
+kubeconfig
+*.kubeconfig
+
+# macOS and editors
+.DS_Store
+.vscode/
+.idea/

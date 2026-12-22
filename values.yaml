@@ -1,0 +1,43 @@
+replicaCount: 2
+
+ingressController:
+  enabled: false
+
+image:
+  repository: kong/kong-gateway
+  tag: "3.16"
+
+secretVolumes:
+  - kong-cluster-cert
+
+env:
+  role: data_plane
+  database: "off"
+  konnect_mode: "on"
+  vitals: "off"
+  cluster_mtls: pki
+
+  cluster_control_plane: "fadbc7266a.us.cp.konghq.com:443"
+  cluster_server_name: "fadbc7266a.us.cp.konghq.com"
+  cluster_telemetry_endpoint: "fadbc7266a.us.tp.konghq.com:443"
+  cluster_telemetry_server_name: "fadbc7266a.us.tp.konghq.com"
+  cluster_cert: /etc/secrets/kong-cluster-cert/tls.crt
+  cluster_cert_key: /etc/secrets/kong-cluster-cert/tls.key
+
+  lua_ssl_trusted_certificate: system
+  proxy_access_log: "off"
+  dns_stale_ttl: "3600"
+
+resources:
+  requests:
+    cpu: "250m"
+    memory: "512Mi"
+
+proxy:
+  enabled: true
+
+admin:
+  enabled: false
+
+manager:
+  enabled: false
