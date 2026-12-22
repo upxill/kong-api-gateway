@@ -107,7 +107,12 @@ Consequences:
 | `kong.yaml` | **Generated.** East, control plane `kong-dp`. | No | Yes |
 | `kong.west.yaml` | **Generated.** West, control plane `kong-dp-west`. | No | Yes |
 | `values.yaml` | Helm values shared by both data planes, with the east endpoints | Yes | Yes |
-| `setup-west.sh` | Creates and registers the west control plane | Rarely | Yes |
+| `setup-west.sh` | First-time setup of the west control plane and its certificate | Rarely | Yes |
+| `terraform/*.tf` | Control planes and the Entra ID application | Yes | Yes |
+| `terraform/tf.sh` | Plan and apply, with safeguards for state in Git | Rarely | Yes |
+| `terraform/find-ids.sh`, `ids.auto.tfvars` | Look up and record existing resource IDs | No | Yes |
+| `terraform/check_state.py` | Looks for secrets in the state | Rarely | Yes |
+| `terraform/terraform.tfstate`, `.terraform.lock.hcl` | State and provider versions, written by Terraform | **Never by hand** | Yes |
 | `values.west.yaml` | West endpoints, applied on top of `values.yaml` | Yes | Yes |
 | `haproxy.cfg` | Load balancer configuration | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
@@ -307,6 +312,35 @@ changes backward compatible, or drain a region first.
 
 Deployment is manual because GitHub offers required reviewers on private repositories only
 with its Enterprise plan. To roll back, revert the commit, merge, and deploy each region again.
+
+### Infrastructure with Terraform
+
+| Tool | Owns |
+|---|---|
+| Terraform | Konnect control planes, Entra ID application and service principal. Later AKS and Front Door. |
+| decK | Services, routes, plugins and Lua |
+| Neither (manual) | Client secrets, data plane certificates, Helm, HAProxy |
+
+Never let both tools manage the same object.
+
+```bash
+export DECK_KONNECT_TOKEN      # set as shown above
+az login
+cd terraform
+bash tf.sh plan                # saves the plan and shows it
+bash tf.sh apply               # shows it again, asks, then applies exactly that plan
+git add terraform.tfstate && git commit -m "Update Terraform state" && git push
+```
+
+State is committed to Git, which brings two constraints:
+
+- **No secrets in state.** State is plain text and Git history is permanent. Do not add resources
+  that generate or hold a secret, such as `azuread_application_password` or `tls_private_key`.
+- **No locking.** `tf.sh` runs only on an up-to-date `main`. Only one person may apply at a time,
+  and must push the state straight away.
+
+Every resource has `prevent_destroy`, so Terraform refuses to delete it. Move the state to a
+remote backend with locking before several people, or a pipeline, need to apply.
 
 ### Local rollback
 
@@ -517,6 +551,8 @@ Then delete `kong-dp` and `kong-dp-west` in Konnect if they are no longer needed
 | Lua rather than Python plugins | Kong's documentation is inconsistent on Python plugin support with Konnect | Heavier logic needs a separate service |
 | One combined log entry per request | No request/response joining; includes latencies | Written only when the request completes |
 | One control plane per region | Changes roll out one region at a time | Two sets of Konnect settings; regions can drift |
+| Terraform for infrastructure, decK for gateway config | Saved, reviewable plans for long-lived resources; the fast decK workflow is unchanged | Two tools, and a boundary to respect |
+| Terraform state in Git | No extra service to run | No locking, and nothing secret can be managed |
 | HAProxy as a stand-in for Front Door | Runs locally with the same health-check and failover model | It is itself a single point of failure |
 
 ### Known gaps

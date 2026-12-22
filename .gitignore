@@ -25,3 +25,11 @@ kubeconfig
 .DS_Store
 .vscode/
 .idea/
+
+# Terraform. The state itself is committed on purpose; saved plans can hold the token.
+.terraform/
+*.tfplan
+*.tfstate.backup
+*.tfstate.lock.info
+crash*.log
+__pycache__/
