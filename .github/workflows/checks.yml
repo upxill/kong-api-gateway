@@ -36,11 +36,12 @@ jobs:
           sudo apt-get install -y -qq lua5.1
           for file in lua/*.lua; do luac5.1 -p "$file"; done
 
-      - name: kong.yaml matches its sources
+      - name: Generated files match their sources
         run: |
           python3 build.py
-          if ! git diff --exit-code -- kong.yaml; then
-            echo "::error::Run python3 build.py and commit kong.yaml"
+          git ls-files --error-unmatch kong.yaml kong.west.yaml > /dev/null
+          if ! git diff --exit-code -- kong.yaml kong.west.yaml; then
+            echo "::error::Run python3 build.py and commit kong.yaml and kong.west.yaml"
             exit 1
           fi
 
@@ -48,13 +49,16 @@ jobs:
         with:
           deck-version: ${{ env.DECK_VERSION }}
 
-      - name: decK file is valid
-        run: deck file validate kong.yaml
+      - name: decK files are valid
+        run: |
+          deck file validate kong.yaml
+          deck file validate kong.west.yaml
 
       - name: Helm values render
         run: |
           helm repo add kong https://charts.konghq.com
           helm template kong kong/kong -n kong -f values.yaml > /dev/null
+          helm template kong kong/kong -n kong -f values.yaml -f values.west.yaml > /dev/null
 
       - name: HAProxy config is valid
         run: |
@@ -69,10 +73,18 @@ jobs:
             haproxy:lts haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg
 
   diff:
-    name: Preview Konnect changes
+    name: Preview changes (${{ matrix.region }})
     needs: validate
     # Pull requests from forks cannot read secrets
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - region: east
+            file: kong.yaml
+          - region: west
+            file: kong.west.yaml
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,4 +96,4 @@ jobs:
         env:
           DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
           DECK_KONNECT_ADDR: https://us.api.konghq.com
-        run: deck gateway diff kong.yaml
+        run: deck gateway diff ${{ matrix.file }}
