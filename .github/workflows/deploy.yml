@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CONFIG: ${{ inputs.region == 'west' && 'kong.west.yaml' || 'kong.yaml' }}
+      CONFIG: ${{ inputs.region == 'west' && 'kong.west.yaml' || 'kong.east.yaml' }}
       DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
       DECK_KONNECT_ADDR: https://us.api.konghq.com
     steps:
@@ -45,7 +45,7 @@ jobs:
       - name: Generated files match their sources
         run: |
           python3 build.py
-          git diff --exit-code -- kong.yaml kong.west.yaml
+          git diff --exit-code -- kong.east.yaml kong.west.yaml
 
       - name: Show changes
         run: deck gateway diff "$CONFIG"

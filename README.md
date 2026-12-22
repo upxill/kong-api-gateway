@@ -109,7 +109,7 @@ Consequences:
 | `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
 | `lua/post-body-filter.lua` | `post-function`, body_filter phase | Yes | Yes |
 | `build.py` | Inlines the Lua and writes one decK file per region | Rarely | Yes |
-| `kong.yaml` | **Generated.** East, control plane `kong-dp-east`. | No | Yes |
+| `kong.east.yaml` | **Generated.** East, control plane `kong-dp-east`. | No | Yes |
 | `kong.west.yaml` | **Generated.** West, control plane `kong-dp-west`. | No | Yes |
 | `values.yaml` | Helm values shared by both data planes, with the east endpoints | Yes | Yes |
 | `values.west.yaml` | West endpoints, applied on top of `values.yaml` | Yes | Yes |
@@ -224,7 +224,8 @@ validation against the v2.0 issuer configured in Kong.
 
 ### 4.6 Gateway configuration
 
-Follow [Delivery](#5-delivery) to build and sync `kong.yaml` and `kong.west.yaml`. Do this before starting HAProxy, whose health checks need the `/health` route.
+Follow [Delivery](#5-delivery) to build and sync both regions' files. Do
+this before starting HAProxy, whose health checks need the `/health` route.
 
 ### 4.7 Load balancer
 
@@ -253,7 +254,7 @@ name without port-forwarding.
 ### Gateway configuration with decK
 
 ```
-                                        +--> kong.yaml       --> kong-dp-east --> east
+                                        +--> kong.east.yaml  --> kong-dp-east --> east
 lua/*.lua + kong.template.yaml -- build.py
                                         +--> kong.west.yaml  --> kong-dp-west --> west
 ```
@@ -265,8 +266,8 @@ export DECK_KONNECT_ADDR="https://us.api.konghq.com"
 python3 build.py
 
 # East first
-deck gateway diff kong.yaml
-deck gateway sync kong.yaml
+deck gateway diff kong.east.yaml
+deck gateway sync kong.east.yaml
 
 # Test east, then west
 deck gateway diff kong.west.yaml
@@ -560,7 +561,7 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `ECONNREFUSED` on 8443 | Port-forward stopped; it dies when its pod is replaced | Use 9443, or restart port-forward |
 | `WRONG_VERSION_NUMBER` | HTTPS sent to 9080, which is HTTP | Use `https://localhost:9443` |
 | `426 Upgrade Required` | HTTP sent to a route that is HTTPS only | Use HTTPS |
-| `302` to Microsoft | `auth_methods` is not limited to `bearer` | Sync `kong.yaml` |
+| `302` to Microsoft | `auth_methods` is not limited to `bearer` | Sync that region's generated file |
 | `401` with a token | Token expired, or wrong audience | Request a new token |
 | `405` HTML page | Response from httpbin: method and path do not match | GET `/get`, POST `/post` |
 | `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
@@ -568,7 +569,7 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `500` | Usually a Lua error | Check the pod logs in both regions |
 | decK: `control plane not found` | The name in the file does not exist in Konnect, or the token cannot see it | Compare the names; check the token's access |
 | decK: control plane name is different from the state file | `DECK_KONNECT_CONTROL_PLANE_NAME` is set | `unset DECK_KONNECT_CONTROL_PLANE_NAME` |
-| CI: generated files do not match | `kong.yaml` was edited, or not rebuilt | `python3 build.py`, then commit |
+| CI: generated files do not match | A generated file was edited, or not rebuilt | `python3 build.py`, then commit |
 | `tf.sh: command not found` | Run without `bash` | `bash tf.sh plan` from `terraform/` |
 | `tf.sh` refuses to run | Not on `main`, not up to date, or uncommitted Terraform files | Follow the message it prints |
 | Pod `Pending` | Not enough CPU or memory | `kubectl describe pod`, then raise Docker's limits |
