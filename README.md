@@ -65,7 +65,7 @@ Properties that matter to the design:
 | West control plane | `kong-dp-west`, ID `764865d4-8493-4319-9870-ec6310045f42` |
 | East endpoints | `fadbc7266a.us.cp.konghq.com:443`, `fadbc7266a.us.tp.konghq.com:443` |
 | West endpoints | `e3f6bd646f.us.cp.konghq.com:443`, `e3f6bd646f.us.tp.konghq.com:443` |
-| Kubernetes contexts | `minikube` (east), `kong-west` (west) |
+| Kubernetes contexts | `kong-east`, `kong-west` |
 | Namespace / Helm release | `kong` / `kong` |
 | Entra tenant ID | `d2b71c13-af02-4110-8fba-7459cec3dd52` |
 | Entra app (client) ID | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` (`kong-api`) |
@@ -167,11 +167,11 @@ openssl x509 -in tls-west.crt -noout -subject -dates
 ### 4.3 East data plane
 
 ```bash
-minikube start --driver=docker --cpus=4 --memory=4096
-kubectl --context minikube create namespace kong
-kubectl --context minikube create secret tls kong-cluster-cert -n kong \
+minikube start -p kong-east --driver=docker --cpus=2 --memory=3072
+kubectl --context kong-east create namespace kong
+kubectl --context kong-east create secret tls kong-cluster-cert -n kong \
   --cert=./tls.crt --key=./tls.key
-helm upgrade --install kong kong/kong -n kong --kube-context minikube -f values.yaml \
+helm upgrade --install kong kong/kong -n kong --kube-context kong-east -f values.yaml \
   --set replicaCount=1 --set proxy.type=NodePort --set proxy.tls.nodePort=30443
 ```
 
@@ -185,7 +185,7 @@ kubectl --context kong-west create secret tls kong-cluster-cert -n kong \
 helm upgrade --install kong kong/kong -n kong --kube-context kong-west \
   -f values.yaml -f values.west.yaml \
   --set replicaCount=1 --set proxy.type=NodePort --set proxy.tls.nodePort=30443
-kubectl config use-context minikube
+kubectl config use-context kong-east
 ```
 
 The `--set` flags override `values.yaml`, which defaults to two replicas. Pass them on every
@@ -235,7 +235,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
 cat lb.crt lb.key > lb.pem
 chmod 644 lb.pem haproxy.cfg
 
-docker create --name kong-lb --network minikube \
+docker create --name kong-lb --network kong-east \
   -p 127.0.0.1:9443:8443 -p 127.0.0.1:9080:8080 -p 127.0.0.1:9404:8404 \
   -v "$PWD/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
   -v "$PWD/lb.pem:/usr/local/etc/haproxy/lb.pem:ro" haproxy:lts
@@ -314,7 +314,7 @@ Flow:
 Set `allow_deletes` only after reviewing the deletions. To test one region, bypass HAProxy:
 
 ```bash
-kubectl --context minikube port-forward -n kong svc/kong-kong-proxy 8443:443   # east
+kubectl --context kong-east port-forward -n kong svc/kong-kong-proxy 8443:443   # east
 kubectl --context kong-west port-forward -n kong svc/kong-kong-proxy 8444:443  # west
 ```
 
@@ -519,11 +519,11 @@ Then call `https://localhost:9443/httpbin/post` with `Authorization: Bearer {{ac
 ### Stop and start
 
 ```bash
-docker stop kong-lb; minikube stop -p kong-west; minikube stop
+docker stop kong-lb; minikube stop -p kong-west; minikube stop -p kong-east
 
 # With Docker Desktop running:
-minikube start; minikube start -p kong-west; docker start kong-lb
-kubectl config use-context minikube
+minikube start -p kong-east; minikube start -p kong-west; docker start kong-lb
+kubectl config use-context kong-east
 ```
 
 ### Logs
@@ -531,7 +531,7 @@ kubectl config use-context minikube
 Entries are on whichever region served the request, so search both:
 
 ```bash
-for c in minikube kong-west; do
+for c in kong-east kong-west; do
   echo "== $c"
   kubectl --context $c logs -n kong -l app.kubernetes.io/name=kong --tail=200 | grep '"test-123"'
 done
@@ -580,7 +580,7 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 ```bash
 docker rm -f kong-lb
 minikube delete -p kong-west
-minikube delete
+minikube delete -p kong-east
 az ad app delete --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
 az group delete --name rg-kong
 ```
