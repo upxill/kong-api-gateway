@@ -11,6 +11,10 @@ consumers:
   custom_id: f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
   groups:
   - name: gold
+- username: reports-app
+  custom_id: 6763401a-61a3-4ab9-8157-e03daa93a9a4
+  groups:
+  - name: silver
 # Plugins that apply to one tier only
 plugins:
 - name: response-transformer
