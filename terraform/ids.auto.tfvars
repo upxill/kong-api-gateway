@@ -1,6 +1,6 @@
 # Written by find-ids.sh. Identifiers only, no secrets.
 control_planes = {
-  east = { name = "kong-dp", id = "5f7647ba-7fe6-453f-98f1-93e1909dfd42" }
+  east = { name = "kong-dp-east", id = "5f7647ba-7fe6-453f-98f1-93e1909dfd42" }
   west = { name = "kong-dp-west", id = "764865d4-8493-4319-9870-ec6310045f42" }
 }
 
