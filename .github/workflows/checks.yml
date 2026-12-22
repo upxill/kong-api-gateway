@@ -1,0 +1,87 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  DECK_VERSION: "1.70.1"
+
+jobs:
+  validate:
+    name: Validate files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: No keys or certificates in Git
+        run: |
+          if git ls-files | grep -E '\.(key|pem|crt|p12|pfx)$'; then
+            echo "::error::Remove the files listed above from Git"
+            exit 1
+          fi
+          if git grep -nIE 'BEGIN ([A-Z]+ )*PRIVATE KEY' -- ':!.github'; then
+            echo "::error::A private key is committed"
+            exit 1
+          fi
+
+      - name: Lua syntax
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+          for file in lua/*.lua; do luac5.1 -p "$file"; done
+
+      - name: kong.yaml matches its sources
+        run: |
+          python3 build.py
+          if ! git diff --exit-code -- kong.yaml; then
+            echo "::error::Run python3 build.py and commit kong.yaml"
+            exit 1
+          fi
+
+      - uses: kong/setup-deck@v1
+        with:
+          deck-version: ${{ env.DECK_VERSION }}
+
+      - name: decK file is valid
+        run: deck file validate kong.yaml
+
+      - name: Helm values render
+        run: |
+          helm repo add kong https://charts.konghq.com
+          helm template kong kong/kong -n kong -f values.yaml > /dev/null
+
+      - name: HAProxy config is valid
+        run: |
+          mkdir -p "$RUNNER_TEMP/lb"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+            -keyout "$RUNNER_TEMP/lb/key" -out "$RUNNER_TEMP/lb/cert" 2> /dev/null
+          cat "$RUNNER_TEMP/lb/cert" "$RUNNER_TEMP/lb/key" > "$RUNNER_TEMP/lb/lb.pem"
+          chmod 644 "$RUNNER_TEMP/lb/lb.pem"
+          docker run --rm \
+            -v "$PWD/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
+            -v "$RUNNER_TEMP/lb/lb.pem:/usr/local/etc/haproxy/lb.pem:ro" \
+            haproxy:lts haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg
+
+  diff:
+    name: Preview Konnect changes
+    needs: validate
+    # Pull requests from forks cannot read secrets
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: kong/setup-deck@v1
+        with:
+          deck-version: ${{ env.DECK_VERSION }}
+      - name: Diff against Konnect
+        env:
+          DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+          DECK_KONNECT_ADDR: https://us.api.konghq.com
+        run: deck gateway diff kong.yaml

@@ -1,0 +1,54 @@
+name: Deploy to Konnect
+
+# Started by hand: Actions > Deploy to Konnect > Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      allow_deletes:
+        description: Allow this deployment to delete entities in Konnect
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One deployment at a time, and never cancel one halfway
+concurrency:
+  group: konnect-kong-dp
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Sync kong.yaml
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+      DECK_KONNECT_ADDR: https://us.api.konghq.com
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: kong/setup-deck@v1
+        with:
+          deck-version: "1.70.1"
+
+      - name: kong.yaml matches its sources
+        run: |
+          python3 build.py
+          git diff --exit-code -- kong.yaml
+
+      - name: Show changes
+        run: deck gateway diff kong.yaml
+
+      - name: Stop if anything would be deleted
+        if: ${{ !inputs.allow_deletes }}
+        run: |
+          deck gateway diff kong.yaml --json-output > "$RUNNER_TEMP/diff.json"
+          python3 .github/scripts/check_deletes.py "$RUNNER_TEMP/diff.json"
+
+      - name: Sync
+        run: deck gateway sync kong.yaml
+
+      - name: Konnect now matches kong.yaml
+        run: deck gateway diff kong.yaml --non-zero-exit-code
