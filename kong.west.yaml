@@ -32,6 +32,33 @@ plugins:
     add:
       headers:
       - "X-Tier:silver"
+# Requests per minute for each app in the tier. Counted separately in each region.
+- name: rate-limiting-advanced
+  consumer_group: gold
+  enabled: true
+  config:
+    identifier: consumer
+    limit:
+    - 20
+    window_size:
+    - 60
+    window_type: fixed
+    strategy: local
+    namespace: tier-gold
+    retry_after_jitter_max: 0
+- name: rate-limiting-advanced
+  consumer_group: silver
+  enabled: true
+  config:
+    identifier: consumer
+    limit:
+    - 5
+    window_size:
+    - 60
+    window_type: fixed
+    strategy: local
+    namespace: tier-silver
+    retry_after_jitter_max: 0
 # Health check for load balancers. Needs no token and never reaches a backend.
 routes:
 - name: health
