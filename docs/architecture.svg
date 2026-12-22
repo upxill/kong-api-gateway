@@ -68,9 +68,9 @@
 <path d="M356.6 735H376.20000000000005" fill="none" stroke="#1f5fbf" stroke-width="2" marker-end="url(#t)"/>
 <rect x="377.2" y="700" width="148" height="70" rx="8" fill="#e8f5ef" stroke="#2b7a5b" stroke-width="1.5"/>
 <text x="451.2" y="729" font-size="14" fill="#16243a" font-weight="600" text-anchor="middle">openid-connect</text>
-<text x="451.2" y="751" font-size="11.5" fill="#55657d" font-weight="400" text-anchor="middle">Validates JWT</text>
+<text x="451.2" y="751" font-size="11.5" fill="#55657d" font-weight="400" text-anchor="middle">Checks token and app</text>
 <path d="M525.2 735H544.8000000000001" fill="none" stroke="#1f5fbf" stroke-width="2" marker-end="url(#t)"/>
-<text x="451.2" y="791" font-size="12" fill="#b3261e" font-weight="600" text-anchor="middle">Rejects with 401</text>
+<text x="451.2" y="791" font-size="12" fill="#b3261e" font-weight="600" text-anchor="middle">Rejects with 401 or 403</text>
 <rect x="545.8" y="700" width="148" height="70" rx="8" fill="#e8f5ef" stroke="#2b7a5b" stroke-width="1.5"/>
 <text x="619.8" y="729" font-size="14" fill="#16243a" font-weight="600" text-anchor="middle">post-function</text>
 <text x="619.8" y="751" font-size="11.5" fill="#55657d" font-weight="400" text-anchor="middle">Removes token</text>
