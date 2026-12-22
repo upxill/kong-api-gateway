@@ -21,7 +21,7 @@ ids = [c["id"] for c in json.load(sys.stdin)["data"] if c["name"] == sys.argv[1]
 print(ids[0]) if len(ids) == 1 else sys.exit(f"Expected one control plane named {sys.argv[1]}, found {len(ids)}")' "$1"
 }
 
-EAST=$(control_plane_id kong-dp)
+EAST=$(control_plane_id kong-dp-east)
 WEST=$(control_plane_id kong-dp-west)
 TENANT=$(az account show --query tenantId -o tsv)
 APP_OBJECT=$(az ad app show --id "$APP_ID" --query id -o tsv)
@@ -30,7 +30,7 @@ SP_OBJECT=$(az ad sp show --id "$APP_ID" --query id -o tsv)
 cat > ids.auto.tfvars <<VARS
 # Written by find-ids.sh. Identifiers only, no secrets.
 control_planes = {
-  east = { name = "kong-dp", id = "$EAST" }
+  east = { name = "kong-dp-east", id = "$EAST" }
   west = { name = "kong-dp-west", id = "$WEST" }
 }
 

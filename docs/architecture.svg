@@ -10,7 +10,7 @@
 <text x="140" y="102" font-size="13" fill="#55657d" font-weight="400" text-anchor="middle">Issues access tokens</text>
 <rect x="620" y="30" width="360" height="90" rx="10" fill="#f5eff9" stroke="#7a5195" stroke-width="1.5"/>
 <text x="800" y="68" font-size="16" fill="#16243a" font-weight="600" text-anchor="middle">Konnect control planes</text>
-<text x="800" y="92" font-size="13" fill="#55657d" font-weight="400" text-anchor="middle">East: kong-dp. West: kong-dp-west.</text>
+<text x="800" y="92" font-size="13" fill="#55657d" font-weight="400" text-anchor="middle">East: kong-dp-east. West: kong-dp-west.</text>
 <rect x="40" y="350" width="200" height="90" rx="10" fill="#eaf1fb" stroke="#1f5fbf" stroke-width="1.5"/>
 <text x="140" y="388" font-size="16" fill="#16243a" font-weight="600" text-anchor="middle">Client</text>
 <text x="140" y="412" font-size="13" fill="#55657d" font-weight="400" text-anchor="middle">Postman or curl</text>

@@ -57,7 +57,7 @@ Properties that matter to the design:
 
 | Item | Value |
 |---|---|
-| Konnect control planes | `kong-dp` (east), `kong-dp-west` (west) |
+| Konnect control planes | `kong-dp-east` (east), `kong-dp-west` (west) |
 | East endpoints | `fadbc7266a.us.cp.konghq.com:443`, `fadbc7266a.us.tp.konghq.com:443` |
 | West endpoints | See `values.west.yaml` |
 | Kubernetes contexts | `minikube` (east), `kong-west` (west) |
@@ -104,7 +104,7 @@ Consequences:
 | `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
 | `lua/post-body-filter.lua` | `post-function`, body_filter phase | Yes | Yes |
 | `build.py` | Inlines the Lua and writes one decK file per region | Rarely | Yes |
-| `kong.yaml` | **Generated.** East, control plane `kong-dp`. | No | Yes |
+| `kong.yaml` | **Generated.** East, control plane `kong-dp-east`. | No | Yes |
 | `kong.west.yaml` | **Generated.** West, control plane `kong-dp-west`. | No | Yes |
 | `values.yaml` | Helm values shared by both data planes, with the east endpoints | Yes | Yes |
 | `setup-west.sh` | First-time setup of the west control plane and its certificate | Rarely | Yes |
@@ -145,7 +145,7 @@ helm repo add kong https://charts.konghq.com && helm repo update
 
 ### 4.2 Data plane certificate
 
-In each control plane (`kong-dp` and `kong-dp-west`), create a data plane node. Save the
+In each control plane (`kong-dp-east` and `kong-dp-west`), create a data plane node. Save the
 generated pairs as `tls.crt` / `tls.key` for east and `tls-west.crt` / `tls-west.key` for west,
 and put the west endpoints in `values.west.yaml`. For west, `bash setup-west.sh` does all of
 this through the Konnect API, using `DECK_KONNECT_TOKEN`.
@@ -243,7 +243,7 @@ name without port-forwarding.
 ## 5. Configuration workflow
 
 ```
-                                        +--> kong.yaml       --> kong-dp      --> east
+                                        +--> kong.yaml       --> kong-dp-east --> east
 lua/*.lua + kong.template.yaml -- build.py
                                         +--> kong.west.yaml  --> kong-dp-west --> west
 ```
@@ -291,7 +291,7 @@ planes: GitHub's runners cannot reach Minikube, so Helm and HAProxy changes stay
 | Deploy to Konnect | Manual, `main` only, one region per run | Diffs, stops on deletions, syncs, then confirms that no drift remains. Runs queue, so the regions never deploy together. |
 
 Setup: store a Konnect token as the repository secret `KONNECT_TOKEN`. Prefer a system
-account token limited to `kong-dp` and `kong-dp-west` over a personal one.
+account token limited to `kong-dp-east` and `kong-dp-west` over a personal one.
 
 Flow:
 
@@ -534,7 +534,7 @@ az ad app delete --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
 az group delete --name rg-kong
 ```
 
-Then delete `kong-dp` and `kong-dp-west` in Konnect if they are no longer needed.
+Then delete `kong-dp-east` and `kong-dp-west` in Konnect if they are no longer needed.
 
 ---
 
