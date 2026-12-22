@@ -1,6 +1,32 @@
 _format_version: "3.0"
 _konnect:
   control_plane_name: kong-dp-east
+# Tiers that callers belong to
+consumer_groups:
+- name: gold
+- name: silver
+# One entry per calling app. custom_id is its Entra application (client) ID.
+consumers:
+- username: kong-api
+  custom_id: f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
+  groups:
+  - name: gold
+# Plugins that apply to one tier only
+plugins:
+- name: response-transformer
+  consumer_group: gold
+  enabled: true
+  config:
+    add:
+      headers:
+      - "X-Tier:gold"
+- name: response-transformer
+  consumer_group: silver
+  enabled: true
+  config:
+    add:
+      headers:
+      - "X-Tier:silver"
 # Health check for load balancers. Needs no token and never reaches a backend.
 routes:
 - name: health
@@ -99,10 +125,12 @@ services:
         timeout: 2000
         username: null
       cluster_cache_strategy: "off"
+      # azp is the ID of the app that requested the token. It must match a consumer's
+      # custom_id (see consumers above), or the request is refused with 403.
       consumer_by:
-      - username
       - custom_id
-      consumer_claims: null
+      consumer_claims:
+      - - azp
       consumer_groups_claim: null
       consumer_groups_optional: false
       consumer_optional: false
