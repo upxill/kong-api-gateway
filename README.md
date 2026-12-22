@@ -1,9 +1,12 @@
 # Kong Hybrid Gateway: Konnect control plane, self-managed data planes
 
 Reference implementation of a Kong Gateway 3.16 hybrid deployment. Konnect hosts the
-control plane. Two self-managed data planes run on separate Minikube clusters that stand
-in for two regions, behind an HAProxy load balancer. Microsoft Entra ID issues the tokens,
-Kong validates them, and gateway configuration is declarative and applied with decK.
+control planes, one per region. Two self-managed data planes run on separate Minikube clusters
+that stand in for the regions, behind an HAProxy load balancer. Microsoft Entra ID issues the
+tokens and Kong validates them.
+
+Everything is declarative. decK applies the gateway configuration, GitHub Actions checks it and
+deploys it one region at a time, and Terraform manages the control planes and the Entra ID app.
 
 **Scope:** local proof of concept on macOS. It demonstrates behaviour, not production
 availability: everything shares one laptop. See [Production target](#10-production-target).
@@ -13,7 +16,7 @@ availability: everything shares one laptop. See [Production target](#10-producti
 [2 Request lifecycle](#2-request-lifecycle) ·
 [3 Repository](#3-repository) ·
 [4 Build](#4-build-from-scratch) ·
-[5 Configuration workflow](#5-configuration-workflow) ·
+[5 Delivery](#5-delivery) ·
 [6 Plugins](#6-plugin-reference) ·
 [7 Verification](#7-verification) ·
 [8 Operations](#8-operations) ·
@@ -52,14 +55,16 @@ Properties that matter to the design:
 | `http://localhost:9080` | Both regions, through HAProxy | Plain HTTP, loopback only |
 | `http://localhost:9404` | HAProxy status page | Loopback only |
 | `https://localhost:8443` | East only | Needs `kubectl port-forward` |
+| `https://localhost:8444` | West only | Needs `kubectl port-forward` |
 
 ### Identifiers
 
 | Item | Value |
 |---|---|
-| Konnect control planes | `kong-dp-east` (east), `kong-dp-west` (west) |
+| East control plane | `kong-dp-east`, ID `5f7647ba-7fe6-453f-98f1-93e1909dfd42` |
+| West control plane | `kong-dp-west`, ID `764865d4-8493-4319-9870-ec6310045f42` |
 | East endpoints | `fadbc7266a.us.cp.konghq.com:443`, `fadbc7266a.us.tp.konghq.com:443` |
-| West endpoints | See `values.west.yaml` |
+| West endpoints | `e3f6bd646f.us.cp.konghq.com:443`, `e3f6bd646f.us.tp.konghq.com:443` |
 | Kubernetes contexts | `minikube` (east), `kong-west` (west) |
 | Namespace / Helm release | `kong` / `kong` |
 | Entra tenant ID | `d2b71c13-af02-4110-8fba-7459cec3dd52` |
@@ -107,13 +112,13 @@ Consequences:
 | `kong.yaml` | **Generated.** East, control plane `kong-dp-east`. | No | Yes |
 | `kong.west.yaml` | **Generated.** West, control plane `kong-dp-west`. | No | Yes |
 | `values.yaml` | Helm values shared by both data planes, with the east endpoints | Yes | Yes |
+| `values.west.yaml` | West endpoints, applied on top of `values.yaml` | Yes | Yes |
 | `setup-west.sh` | First-time setup of the west control plane and its certificate | Rarely | Yes |
 | `terraform/*.tf` | Control planes and the Entra ID application | Yes | Yes |
 | `terraform/tf.sh` | Plan and apply, with safeguards for state in Git | Rarely | Yes |
 | `terraform/find-ids.sh`, `ids.auto.tfvars` | Look up and record existing resource IDs | No | Yes |
 | `terraform/check_state.py` | Looks for secrets in the state | Rarely | Yes |
 | `terraform/terraform.tfstate`, `.terraform.lock.hcl` | State and provider versions, written by Terraform | **Never by hand** | Yes |
-| `values.west.yaml` | West endpoints, applied on top of `values.yaml` | Yes | Yes |
 | `haproxy.cfg` | Load balancer configuration | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
@@ -121,9 +126,10 @@ Consequences:
 | `.github/scripts/check_deletes.py` | Stops a deployment that would delete entities | Rarely | Yes |
 | `tls.crt`, `tls.key`, `tls-west.crt`, `tls-west.key` | Data plane client certificates for Konnect mTLS, one pair per region | No | **Never** |
 | `lb.crt`, `lb.key`, `lb.pem` | Self-signed certificate for HAProxy | No | **Never** |
-| `*.original.yaml` | Snapshots taken before each change, for rollback | No | No |
+| `*.original.yaml` | **Obsolete** local snapshots. They target the old name `kong-dp` and no longer sync. Safe to delete. | No | No |
 
-`.gitignore` already excludes the certificates, keys and `*.original.yaml`.
+`.gitignore` excludes the certificates, keys, `*.original.yaml`, saved Terraform plans and the
+`.terraform/` folder.
 
 ---
 
@@ -140,12 +146,14 @@ Run everything from the project directory.
 brew install azure-cli minikube kubernetes-cli helm
 brew install --cask docker
 brew tap kong/deck && brew install deck
+brew install hashicorp/tap/terraform gh
 helm repo add kong https://charts.konghq.com && helm repo update
 ```
 
-### 4.2 Data plane certificate
+### 4.2 Control planes and certificates
 
-In each control plane (`kong-dp-east` and `kong-dp-west`), create a data plane node. Save the
+Create the control planes `kong-dp-east` and `kong-dp-west` in Konnect. In each one, create a
+data plane node. Save the
 generated pairs as `tls.crt` / `tls.key` for east and `tls-west.crt` / `tls-west.key` for west,
 and put the west endpoints in `values.west.yaml`. For west, `bash setup-west.sh` does all of
 this through the Konnect API, using `DECK_KONNECT_TOKEN`.
@@ -193,7 +201,8 @@ Changes to the values Konnect generates:
 
 ### 4.5 Entra ID application
 
-Needed once per tenant. For a new tenant, also update `issuer`, `client_id` and
+Needed once per tenant. Terraform adopts the app afterwards; see
+[Infrastructure with Terraform](#infrastructure-with-terraform). For a new tenant, also update `issuer`, `client_id` and
 `audience_required` in `kong.template.yaml`.
 
 ```bash
@@ -215,8 +224,7 @@ validation against the v2.0 issuer configured in Kong.
 
 ### 4.6 Gateway configuration
 
-Follow [Configuration workflow](#5-configuration-workflow) to build and sync `kong.yaml`.
-Do this before starting HAProxy, whose health checks need the `/health` route.
+Follow [Delivery](#5-delivery) to build and sync `kong.yaml` and `kong.west.yaml`. Do this before starting HAProxy, whose health checks need the `/health` route.
 
 ### 4.7 Load balancer
 
@@ -240,7 +248,9 @@ name without port-forwarding.
 
 ---
 
-## 5. Configuration workflow
+## 5. Delivery
+
+### Gateway configuration with decK
 
 ```
                                         +--> kong.yaml       --> kong-dp-east --> east
@@ -267,8 +277,9 @@ Rules:
 
 - **`sync` is authoritative.** It deletes any entity in the target control plane that is not in
   the file, including changes made in the Konnect UI. Review every diff.
-- **Sync only the generated files.** Older snapshots lack `/health`, and without that route
-  HAProxy takes the region out of service.
+- **Sync only the generated files.** Each names its own control plane. Do not set
+  `DECK_KONNECT_CONTROL_PLANE_NAME`, because decK stops when the two disagree.
+- **Keep the `/health` route.** Without it, HAProxy takes the region out of service.
 - `build.py` checks that the Lua files exist and are not empty. It does not check Lua syntax.
 - The `@lua/...` placeholder belongs to `build.py`. decK does not understand it.
 
@@ -323,6 +334,13 @@ with its Enterprise plan. To roll back, revert the commit, merge, and deploy eac
 
 Never let both tools manage the same object.
 
+**Adopting what exists.** The control planes and the app were created before Terraform.
+`find-ids.sh` records their IDs in `ids.auto.tfvars`, and the `import` blocks in `imports.tf`
+adopt them on the first apply. That plan should show 4 to import, 0 to add and 0 to destroy.
+If it wants to add or destroy anything, do not apply it.
+
+**Every change after that.** Edit the files, merge to `main`, then:
+
 ```bash
 export DECK_KONNECT_TOKEN      # set as shown above
 az login
@@ -339,21 +357,33 @@ State is committed to Git, which brings two constraints:
 - **No locking.** `tf.sh` runs only on an up-to-date `main`. Only one person may apply at a time,
   and must push the state straight away.
 
+If the state check reports a secret, do not commit the state. Find the cause first.
+
+Renaming a control plane keeps its ID and addresses, so data planes are unaffected. Change the
+name in `ids.auto.tfvars`, `find-ids.sh`, `build.py`, `kong.template.yaml` and `setup-west.sh`,
+whichever apply. decK finds control planes by name, so expect its checks to fail until Konnect
+and the files agree.
+
 Every resource has `prevent_destroy`, so Terraform refuses to delete it. Move the state to a
 remote backend with locking before several people, or a pipeline, need to apply.
 
-### Local rollback
+### Rollback
 
-Take a snapshot before each change, and sync it to revert:
+Git history is the source for rollbacks. The normal route is through the pipeline:
 
 ```bash
-cp kong.yaml before-my-change.original.yaml
-deck gateway sync before-my-change.original.yaml
+git switch main && git pull
+git switch -c revert-change
+git revert <COMMIT>            # for a merged pull request: git revert -m 1 <MERGE_COMMIT>
+git push -u origin revert-change
+gh pr create --fill
 ```
 
-Snapshots older than `/health` (everything currently in the folder) also remove that route.
-If you sync one, HAProxy will mark that region down. Snapshots of `kong.yaml` target east only. Then revert `kong.template.yaml` and
-`lua/` too, or the next build will reintroduce the change.
+Merge it, then deploy each region again, starting with the one that is failing. In an emergency,
+sync the reverted files from your machine with the decK commands above, then merge.
+
+If only one region has the bad change, take it out of service first: scale its Kong deployment
+to zero and HAProxy sends all traffic to the other.
 
 ---
 
@@ -463,9 +493,13 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | Traffic alternating between east and west | Confirmed on the gateway |
 | `/health` live in both regions | Confirmed (HAProxy routes only to nodes that pass it) |
 | Failover, recovery and HTTPS on HAProxy | Confirmed with mock gateways only |
+| Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
 | Custom functions, combined log entry, correlation ID | Lua logic tested outside Kong; end-to-end results not recorded |
+| West data plane connected to `kong-dp-west` | Configured; connection not recorded |
+| Deploy to Konnect workflow, one region at a time | Written and linted; no completed run recorded |
+| Terraform import of existing resources | Written; not yet applied, so there is no state file |
 
-Run the test matrix and the failover test to close the last two rows.
+Update this table as each item is confirmed.
 
 ### Postman
 
@@ -503,6 +537,18 @@ for c in minikube kong-west; do
 done
 ```
 
+### Certificate and secret expiry
+
+| Item | Expires | To renew |
+|---|---|---|
+| `tls.crt` (east) | 22 Dec 2036 | Register a new certificate in `kong-dp-east`, update the Kubernetes secret, restart Kong |
+| `tls-west.crt` (west) | 21 Dec 2029 | Move the old pair away, run `setup-west.sh`, update the Kubernetes secret, restart Kong |
+| `lb.crt` (HAProxy) | 22 Dec 2027 | Repeat section 4.7 |
+| Entra client secret | One year after creation by default | `az ad app credential reset`, then update every caller |
+| Konnect token in GitHub | Set when created | `gh secret set KONNECT_TOKEN` |
+
+Renew one region at a time so the other keeps serving.
+
 ### Active-passive
 
 Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker restart kong-lb`.
@@ -520,6 +566,11 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
 | `AADSTS7000215` | Wrong or replaced secret, or no Postman environment selected | Update the stored secret |
 | `500` | Usually a Lua error | Check the pod logs in both regions |
+| decK: `control plane not found` | The name in the file does not exist in Konnect, or the token cannot see it | Compare the names; check the token's access |
+| decK: control plane name is different from the state file | `DECK_KONNECT_CONTROL_PLANE_NAME` is set | `unset DECK_KONNECT_CONTROL_PLANE_NAME` |
+| CI: generated files do not match | `kong.yaml` was edited, or not rebuilt | `python3 build.py`, then commit |
+| `tf.sh: command not found` | Run without `bash` | `bash tf.sh plan` from `terraform/` |
+| `tf.sh` refuses to run | Not on `main`, not up to date, or uncommitted Terraform files | Follow the message it prints |
 | Pod `Pending` | Not enough CPU or memory | `kubectl describe pod`, then raise Docker's limits |
 
 ### Remove everything
@@ -534,7 +585,8 @@ az ad app delete --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
 az group delete --name rg-kong
 ```
 
-Then delete `kong-dp-east` and `kong-dp-west` in Konnect if they are no longer needed.
+Then delete `kong-dp-east` and `kong-dp-west` in Konnect. Terraform's `prevent_destroy` does not
+stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` as well.
 
 ---
 
@@ -551,6 +603,7 @@ Then delete `kong-dp-east` and `kong-dp-west` in Konnect if they are no longer n
 | Lua rather than Python plugins | Kong's documentation is inconsistent on Python plugin support with Konnect | Heavier logic needs a separate service |
 | One combined log entry per request | No request/response joining; includes latencies | Written only when the request completes |
 | One control plane per region | Changes roll out one region at a time | Two sets of Konnect settings; regions can drift |
+| Manual deployment button | Approval gates on private repositories need GitHub Enterprise | Someone has to run it for each region |
 | Terraform for infrastructure, decK for gateway config | Saved, reviewable plans for long-lived resources; the fast decK workflow is unchanged | Two tools, and a boundary to respect |
 | Terraform state in Git | No extra service to run | No locking, and nothing secret can be managed |
 | HAProxy as a stand-in for Front Door | Runs locally with the same health-check and failover model | It is itself a single point of failure |
@@ -565,6 +618,9 @@ Then delete `kong-dp-east` and `kong-dp-west` in Konnect if they are no longer n
 | One Entra app is both API and client | Callers cannot be revoked individually | Register one app per caller |
 | HAProxy does not forward the client address | Logs show the load balancer's IP | Add `option forwardfor`, then set `trusted_ips` and `real_ip_header` in Kong |
 | Certificate verification is off between HAProxy and Kong | No protection against interception | Use trusted certificates |
+| Terraform is not checked in CI | A broken file is found only when planning | Add `terraform fmt -check` and `terraform validate` to Checks |
+| Terraform state in Git has no locking | Two applies could conflict | Move to Azure Storage or HCP Terraform before a second person applies |
+| No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
 | No rate limiting | Exposed to abuse | Add rate limiting; share a Redis if limits must be global |
 
 ---
@@ -585,7 +641,8 @@ Clients --> Azure Front Door (TLS, WAF, health probes)
 | Kong | 3+ replicas, autoscaling, disruption budget, zone spreading, original CPU and memory requests |
 | Edge | Front Door with equal priority and weight for active-active; origins accept traffic only from it |
 | Secrets | Azure Key Vault for certificates and credentials; one data plane certificate per region |
-| Config rollout | Extend the existing pipeline with an approval gate and a smoke test after each sync. |
+| Config rollout | Extend the existing pipeline with an approval gate and a smoke test after each region |
+| Infrastructure | Extend Terraform to AKS, networking and Front Door, with state in a remote backend that supports locking |
 | Konnect outage | Configure Kong's fallback configuration storage (Azure Blob is supported) so new pods can start without the control plane |
 | Observability | Ship logs from both regions to one platform, tagged with the region |
 | Data | Backends and databases must also run in both regions, or gateway redundancy adds little |
