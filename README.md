@@ -84,13 +84,14 @@ Plugins run by priority, not by their order in the file.
 | 1 | `pre-function` | access | Validates `X-Client-Name`; defaults it to `unknown` | `400` |
 | 2 | `correlation-id` | access | Keeps the caller's `X-Correlation-ID` or generates a UUID | |
 | 3 | `openid-connect` | access | Checks JWT signature, issuer, expiry and audience, then finds the consumer for the calling app | `401` bad token, `403` unknown app |
-| 4 | `post-function` | access | Removes `Authorization`; captures the request body | |
+| 4 | `rate-limiting-advanced` | access | Counts the request against the consumer's tier | `429` |
+| 5 | `post-function` | access | Removes `Authorization`; captures the request body | |
 | | *upstream call* | | | |
-| 5 | `correlation-id` | header_filter | Returns the ID to the caller | |
-| 6 | `response-transformer` | header_filter | Adds `X-Tier` for the consumer's group | |
-| 7 | `post-function` | header_filter | Adds `X-Processed-By` | |
-| 8 | `post-function` | body_filter | Captures the response body | |
-| 9 | `file-log` | log | Writes one JSON entry to stdout | |
+| 6 | `correlation-id` | header_filter | Returns the ID to the caller | |
+| 7 | `response-transformer` | header_filter | Adds `X-Tier` for the consumer's group | |
+| 8 | `post-function` | header_filter | Adds `X-Processed-By` | |
+| 9 | `post-function` | body_filter | Captures the response body | |
+| 10 | `file-log` | log | Writes one JSON entry to stdout | |
 
 Consequences:
 
@@ -441,9 +442,24 @@ A consumer is one calling application, not a person. A group is a tier that shar
 | `kong-api` | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` | `gold` |
 | `reports-app` | `6763401a-61a3-4ab9-8157-e03daa93a9a4` | `silver` |
 
-A plugin with `consumer_group: gold` runs only for consumers in that group. For now, each tier only
-adds an `X-Tier` response header, which makes the matching visible. Rate limits per tier are the
-next step.
+A plugin with `consumer_group: gold` runs only for consumers in that group. Each tier adds an
+`X-Tier` response header and has its own rate limit.
+
+### rate-limiting-advanced
+
+| Tier | Limit for each app, in each region |
+|---|---|
+| `gold` | 20 requests per minute |
+| `silver` | 5 requests per minute |
+
+- **Counters are local to each node.** HAProxy alternates between two regions, so an app can make
+  up to twice its limit in total. More Kong replicas raise that further. An exact global limit
+  needs `strategy: redis` and a Redis that every node can reach.
+- **The window is fixed.** Counters reset each minute. This is easy to test, but allows a burst
+  across the boundary. Prefer `sliding` in production.
+- **Refused requests still count**, unless `disable_penalty` is set.
+- `namespace` is set explicitly, because otherwise it is regenerated on every decK update.
+- These limits are low so they are easy to reach. Raise them for real use.
 
 ### pre-function and post-function
 
@@ -507,7 +523,8 @@ az ad app credential reset --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb --query pas
 | 6 | Any request with `X-Correlation-ID: test-123` | Same ID in the response and the log |
 | 7 | `GET /httpbin/get`, `kong-api` token | `200`, `X-Tier: gold`, `X-Consumer-Username: kong-api` |
 | 8 | `GET /httpbin/get`, `reports-app` token | `200`, `X-Tier: silver`, `X-Consumer-Username: reports-app` |
-| 9 | `GET /httpbin/get`, token from an app that is not a consumer | `403` |
+| 9 | More than 5 requests a minute to one region, `reports-app` token | `429` with `Retry-After` |
+| 10 | `GET /httpbin/get`, token from an app that is not a consumer | `403` |
 
 ```bash
 BASE=https://localhost:9443
@@ -550,7 +567,7 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
 | Token removed before the upstream; `X-Client-Name` and correlation ID passed on | Confirmed on the gateway |
 | `kong-api` matched to its consumer, identity headers sent upstream | Confirmed on the gateway |
-| `X-Tier` headers, `reports-app` access, `403` for unknown apps | Configured; results not recorded |
+| `X-Tier` headers, `reports-app` access, `403` for unknown apps, `429` over the limit | Configured; results not recorded |
 | `400` for a bad client name, combined log entry | Lua logic tested outside Kong; end-to-end results not recorded |
 | West data plane connected to `kong-dp-west` | Configured; connection not recorded |
 | Deploy to Konnect workflow, one region at a time | Written and linted; no completed run recorded |
@@ -627,6 +644,7 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `401` with a token | Token expired, or wrong audience | Request a new token |
 | `403` with a valid token | The calling app has no consumer in that region | Check `azp` in the token against `custom_id`; deploy both regions |
 | `X-Tier` or access differs between requests | Only one region has the latest configuration | Check `X-Region`, then deploy the other region |
+| `429` | The app has reached its tier's limit | Wait for the seconds in `Retry-After`, or move the app to another tier |
 | `405` HTML page | Response from httpbin: method and path do not match | GET `/get`, POST `/post` |
 | `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
 | `AADSTS7000215` | Wrong or replaced secret, or no Postman environment selected | Update the stored secret |
@@ -689,7 +707,8 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Terraform is not checked in CI | A broken file is found only when planning | Add `terraform fmt -check` and `terraform validate` to Checks |
 | Terraform state in Git has no locking | Two applies could conflict | Move to Azure Storage or HCP Terraform before a second person applies |
 | No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
-| No rate limiting | Exposed to abuse | Add limits per consumer group; share a Redis if limits must be global |
+| Rate limits are counted per node | The real limit grows with regions and replicas | Use `strategy: redis` with a shared Redis |
+| Requests with a missing or bad token are not rate limited | Someone can still flood the gateway | Add a limit by IP address, or use the load balancer's or Front Door's |
 
 ---
 
