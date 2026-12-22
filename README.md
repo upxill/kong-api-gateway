@@ -107,11 +107,12 @@ Consequences:
 | `values.yaml` | Helm values shared by both data planes | Yes | Yes |
 | `haproxy.cfg` | Load balancer configuration | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
+| `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
+| `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
+| `.github/scripts/check_deletes.py` | Stops a deployment that would delete entities | Rarely | Yes |
 | `tls.crt`, `tls.key` | Data plane client certificate for Konnect mTLS | No | **Never** |
 | `lb.crt`, `lb.key`, `lb.pem` | Self-signed certificate for HAProxy | No | **Never** |
 | `*.original.yaml` | Snapshots taken before each change, for rollback | No | No |
-| `backup.yaml` | **Superseded.** Lacks logging, correlation ID and health route. | No | Remove |
-| `FUNCTIONS.md` | **Superseded** by this document | No | Remove |
 
 `.gitignore` already excludes the certificates, keys and `*.original.yaml`.
 
@@ -244,8 +245,8 @@ Rules:
 
 - **`sync` is authoritative.** It deletes any entity in `kong-dp` that is not in `kong.yaml`,
   including changes made in the Konnect UI. Review every diff.
-- **Never sync `backup.yaml`.** It would remove logging, correlation IDs and `/health`, and
-  the missing health route would take both regions out of HAProxy.
+- **Sync only `kong.yaml`.** Older snapshots lack `/health`, and without that route HAProxy
+  takes both regions out of service.
 - `build.py` checks that the Lua files exist and are not empty. It does not check Lua syntax.
 - The `@lua/...` placeholder belongs to `build.py`. decK does not understand it.
 
@@ -257,7 +258,29 @@ plugin's `config`:
       - "@lua/post-log.lua"
 ```
 
-### Rollback
+### CI/CD
+
+GitHub Actions covers the gateway configuration in Konnect. It does not touch the data
+planes: GitHub's runners cannot reach Minikube, so Helm and HAProxy changes stay manual.
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| Checks | Pull request, push to `main` | Looks for committed keys; checks Lua syntax, that `kong.yaml` is up to date, and the decK, Helm and HAProxy files. Pull requests also show the Konnect diff. |
+| Deploy to Konnect | Manual, `main` only | Diffs, stops on deletions, syncs, then confirms that no drift remains |
+
+Setup: store a Konnect token as the repository secret `KONNECT_TOKEN`. Prefer a system
+account token limited to `kong-dp` over a personal one.
+
+Flow: branch, edit, `python3 build.py`, pull request, review the diff, merge, then run
+**Actions > Deploy to Konnect**. Set `allow_deletes` only after reviewing the deletions.
+
+Deployment is manual because GitHub offers required reviewers on private repositories only
+with its Enterprise plan. A synced change reaches both regions at once, so use the
+`deck gateway sync` commands above only in an emergency, and commit the change afterwards.
+
+To roll back, revert the commit, merge, and deploy again.
+
+### Local rollback
 
 Take a snapshot before each change, and sync it to revert:
 
@@ -498,7 +521,7 @@ Clients --> Azure Front Door (TLS, WAF, health probes)
 | Kong | 3+ replicas, autoscaling, disruption budget, zone spreading, original CPU and memory requests |
 | Edge | Front Door with equal priority and weight for active-active; origins accept traffic only from it |
 | Secrets | Azure Key Vault for certificates and credentials; one data plane certificate per region |
-| Config rollout | CI pipeline running `build.py`, `deck diff`, approval, `deck sync`. Consider one control plane per region so a bad change cannot reach both at once. |
+| Config rollout | Extend the existing pipeline with an approval gate and a smoke test after each sync. Consider one control plane per region so a bad change cannot reach both at once. |
 | Konnect outage | Configure Kong's fallback configuration storage (Azure Blob is supported) so new pods can start without the control plane |
 | Observability | Ship logs from both regions to one platform, tagged with the region |
 | Data | Backends and databases must also run in both regions, or gateway redundancy adds little |
