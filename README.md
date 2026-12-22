@@ -41,7 +41,8 @@ Properties that matter to the design:
 - **The control plane is not a runtime dependency.** Running nodes keep serving from their
   cached configuration if Konnect is unreachable. New nodes start without a cache; see
   [Production target](#10-production-target).
-- **Both regions share one control plane**, so a configuration change reaches both at once.
+- **Each region has its own control plane.** Both are built from one template, but a change
+  reaches one region at a time, so a bad change can be caught before it reaches the other.
 
 ### Endpoints
 
@@ -56,9 +57,9 @@ Properties that matter to the design:
 
 | Item | Value |
 |---|---|
-| Konnect control plane | `kong-dp` |
-| Control plane endpoint | `fadbc7266a.us.cp.konghq.com:443` |
-| Telemetry endpoint | `fadbc7266a.us.tp.konghq.com:443` |
+| Konnect control planes | `kong-dp` (east), `kong-dp-west` (west) |
+| East endpoints | `fadbc7266a.us.cp.konghq.com:443`, `fadbc7266a.us.tp.konghq.com:443` |
+| West endpoints | See `values.west.yaml` |
 | Kubernetes contexts | `minikube` (east), `kong-west` (west) |
 | Namespace / Helm release | `kong` / `kong` |
 | Entra tenant ID | `d2b71c13-af02-4110-8fba-7459cec3dd52` |
@@ -102,15 +103,18 @@ Consequences:
 | `lua/post-access.lua` | `post-function`, access phase | Yes | Yes |
 | `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
 | `lua/post-body-filter.lua` | `post-function`, body_filter phase | Yes | Yes |
-| `build.py` | Inlines the Lua into the template | Rarely | Yes |
-| `kong.yaml` | **Generated.** The only file to sync. | No | Yes |
-| `values.yaml` | Helm values shared by both data planes | Yes | Yes |
+| `build.py` | Inlines the Lua and writes one decK file per region | Rarely | Yes |
+| `kong.yaml` | **Generated.** East, control plane `kong-dp`. | No | Yes |
+| `kong.west.yaml` | **Generated.** West, control plane `kong-dp-west`. | No | Yes |
+| `values.yaml` | Helm values shared by both data planes, with the east endpoints | Yes | Yes |
+| `setup-west.sh` | Creates and registers the west control plane | Rarely | Yes |
+| `values.west.yaml` | West endpoints, applied on top of `values.yaml` | Yes | Yes |
 | `haproxy.cfg` | Load balancer configuration | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
 | `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
 | `.github/scripts/check_deletes.py` | Stops a deployment that would delete entities | Rarely | Yes |
-| `tls.crt`, `tls.key` | Data plane client certificate for Konnect mTLS | No | **Never** |
+| `tls.crt`, `tls.key`, `tls-west.crt`, `tls-west.key` | Data plane client certificates for Konnect mTLS, one pair per region | No | **Never** |
 | `lb.crt`, `lb.key`, `lb.pem` | Self-signed certificate for HAProxy | No | **Never** |
 | `*.original.yaml` | Snapshots taken before each change, for rollback | No | No |
 
@@ -136,11 +140,15 @@ helm repo add kong https://charts.konghq.com && helm repo update
 
 ### 4.2 Data plane certificate
 
-In Konnect, create a data plane node and save the generated pair as `tls.crt` and `tls.key`.
+In each control plane (`kong-dp` and `kong-dp-west`), create a data plane node. Save the
+generated pairs as `tls.crt` / `tls.key` for east and `tls-west.crt` / `tls-west.key` for west,
+and put the west endpoints in `values.west.yaml`. For west, `bash setup-west.sh` does all of
+this through the Konnect API, using `DECK_KONNECT_TOKEN`.
 
 ```bash
-chmod 600 tls.key
+chmod 600 tls.key tls-west.key
 openssl x509 -in tls.crt -noout -subject -dates
+openssl x509 -in tls-west.crt -noout -subject -dates
 ```
 
 ### 4.3 East data plane
@@ -160,8 +168,9 @@ helm upgrade --install kong kong/kong -n kong --kube-context minikube -f values.
 minikube start -p kong-west --driver=docker --cpus=2 --memory=3072
 kubectl --context kong-west create namespace kong
 kubectl --context kong-west create secret tls kong-cluster-cert -n kong \
-  --cert=./tls.crt --key=./tls.key
-helm upgrade --install kong kong/kong -n kong --kube-context kong-west -f values.yaml \
+  --cert=./tls-west.crt --key=./tls-west.key
+helm upgrade --install kong kong/kong -n kong --kube-context kong-west \
+  -f values.yaml -f values.west.yaml \
   --set replicaCount=1 --set proxy.type=NodePort --set proxy.tls.nodePort=30443
 kubectl config use-context minikube
 ```
@@ -229,7 +238,9 @@ name without port-forwarding.
 ## 5. Configuration workflow
 
 ```
-lua/*.lua + kong.template.yaml --build.py--> kong.yaml --deck sync--> Konnect --> data planes
+                                        +--> kong.yaml       --> kong-dp      --> east
+lua/*.lua + kong.template.yaml -- build.py
+                                        +--> kong.west.yaml  --> kong-dp-west --> west
 ```
 
 ```bash
@@ -237,16 +248,22 @@ read -s "DECK_KONNECT_TOKEN?Konnect token: "; export DECK_KONNECT_TOKEN
 export DECK_KONNECT_ADDR="https://us.api.konghq.com"
 
 python3 build.py
+
+# East first
 deck gateway diff kong.yaml
 deck gateway sync kong.yaml
+
+# Test east, then west
+deck gateway diff kong.west.yaml
+deck gateway sync kong.west.yaml
 ```
 
 Rules:
 
-- **`sync` is authoritative.** It deletes any entity in `kong-dp` that is not in `kong.yaml`,
-  including changes made in the Konnect UI. Review every diff.
-- **Sync only `kong.yaml`.** Older snapshots lack `/health`, and without that route HAProxy
-  takes both regions out of service.
+- **`sync` is authoritative.** It deletes any entity in the target control plane that is not in
+  the file, including changes made in the Konnect UI. Review every diff.
+- **Sync only the generated files.** Older snapshots lack `/health`, and without that route
+  HAProxy takes the region out of service.
 - `build.py` checks that the Lua files exist and are not empty. It does not check Lua syntax.
 - The `@lua/...` placeholder belongs to `build.py`. decK does not understand it.
 
@@ -265,20 +282,31 @@ planes: GitHub's runners cannot reach Minikube, so Helm and HAProxy changes stay
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| Checks | Pull request, push to `main` | Looks for committed keys; checks Lua syntax, that `kong.yaml` is up to date, and the decK, Helm and HAProxy files. Pull requests also show the Konnect diff. |
-| Deploy to Konnect | Manual, `main` only | Diffs, stops on deletions, syncs, then confirms that no drift remains |
+| Checks | Pull request, push to `main` | Looks for committed keys; checks Lua syntax, that the generated files are up to date, and the decK, Helm and HAProxy files. Pull requests also show the Konnect diff for each region. |
+| Deploy to Konnect | Manual, `main` only, one region per run | Diffs, stops on deletions, syncs, then confirms that no drift remains. Runs queue, so the regions never deploy together. |
 
 Setup: store a Konnect token as the repository secret `KONNECT_TOKEN`. Prefer a system
-account token limited to `kong-dp` over a personal one.
+account token limited to `kong-dp` and `kong-dp-west` over a personal one.
 
-Flow: branch, edit, `python3 build.py`, pull request, review the diff, merge, then run
-**Actions > Deploy to Konnect**. Set `allow_deletes` only after reviewing the deletions.
+Flow:
+
+1. Branch, edit, run `python3 build.py`, open a pull request, review both diffs, merge.
+2. Run **Actions > Deploy to Konnect** with region `east`.
+3. Test east directly (see below). Stop here if anything looks wrong: west is untouched.
+4. Run the workflow again with region `west`, and repeat the test.
+
+Set `allow_deletes` only after reviewing the deletions. To test one region, bypass HAProxy:
+
+```bash
+kubectl --context minikube port-forward -n kong svc/kong-kong-proxy 8443:443   # east
+kubectl --context kong-west port-forward -n kong svc/kong-kong-proxy 8444:443  # west
+```
+
+Between steps 2 and 4 the regions run different configurations while HAProxy uses both. Keep
+changes backward compatible, or drain a region first.
 
 Deployment is manual because GitHub offers required reviewers on private repositories only
-with its Enterprise plan. A synced change reaches both regions at once, so use the
-`deck gateway sync` commands above only in an emergency, and commit the change afterwards.
-
-To roll back, revert the commit, merge, and deploy again.
+with its Enterprise plan. To roll back, revert the commit, merge, and deploy each region again.
 
 ### Local rollback
 
@@ -290,7 +318,7 @@ deck gateway sync before-my-change.original.yaml
 ```
 
 Snapshots older than `/health` (everything currently in the folder) also remove that route.
-If you sync one, HAProxy will mark both regions down. Then revert `kong.template.yaml` and
+If you sync one, HAProxy will mark that region down. Snapshots of `kong.yaml` target east only. Then revert `kong.template.yaml` and
 `lua/` too, or the next build will reintroduce the change.
 
 ---
@@ -472,7 +500,7 @@ az ad app delete --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb
 az group delete --name rg-kong
 ```
 
-Then delete `kong-dp` in Konnect if it is no longer needed.
+Then delete `kong-dp` and `kong-dp-west` in Konnect if they are no longer needed.
 
 ---
 
@@ -488,6 +516,7 @@ Then delete `kong-dp` in Konnect if it is no longer needed.
 | Lua files plus a build step | Reviewable code, kept apart from configuration | One extra step before each sync |
 | Lua rather than Python plugins | Kong's documentation is inconsistent on Python plugin support with Konnect | Heavier logic needs a separate service |
 | One combined log entry per request | No request/response joining; includes latencies | Written only when the request completes |
+| One control plane per region | Changes roll out one region at a time | Two sets of Konnect settings; regions can drift |
 | HAProxy as a stand-in for Front Door | Runs locally with the same health-check and failover model | It is itself a single point of failure |
 
 ### Known gaps
@@ -499,7 +528,6 @@ Then delete `kong-dp` in Konnect if it is no longer needed.
 | No role or scope check | Other apps in the tenant may be able to obtain a valid token | Define an app role and set `roles_required` |
 | One Entra app is both API and client | Callers cannot be revoked individually | Register one app per caller |
 | HAProxy does not forward the client address | Logs show the load balancer's IP | Add `option forwardfor`, then set `trusted_ips` and `real_ip_header` in Kong |
-| Both regions share one mTLS certificate | A leak affects both | Issue one per region |
 | Certificate verification is off between HAProxy and Kong | No protection against interception | Use trusted certificates |
 | No rate limiting | Exposed to abuse | Add rate limiting; share a Redis if limits must be global |
 
@@ -521,7 +549,7 @@ Clients --> Azure Front Door (TLS, WAF, health probes)
 | Kong | 3+ replicas, autoscaling, disruption budget, zone spreading, original CPU and memory requests |
 | Edge | Front Door with equal priority and weight for active-active; origins accept traffic only from it |
 | Secrets | Azure Key Vault for certificates and credentials; one data plane certificate per region |
-| Config rollout | Extend the existing pipeline with an approval gate and a smoke test after each sync. Consider one control plane per region so a bad change cannot reach both at once. |
+| Config rollout | Extend the existing pipeline with an approval gate and a smoke test after each sync. |
 | Konnect outage | Configure Kong's fallback configuration storage (Azure Blob is supported) so new pods can start without the control plane |
 | Observability | Ship logs from both regions to one platform, tagged with the region |
 | Data | Backends and databases must also run in both regions, or gateway redundancy adds little |

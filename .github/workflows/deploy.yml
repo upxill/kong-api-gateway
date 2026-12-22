@@ -1,9 +1,17 @@
 name: Deploy to Konnect
+run-name: Deploy ${{ inputs.region }}
 
 # Started by hand: Actions > Deploy to Konnect > Run workflow
+# Deploy east, test it, then run again for west.
 on:
   workflow_dispatch:
     inputs:
+      region:
+        description: Region to deploy
+        type: choice
+        options: [east, west]
+        required: true
+        default: east
       allow_deletes:
         description: Allow this deployment to delete entities in Konnect
         type: boolean
@@ -12,18 +20,19 @@ on:
 permissions:
   contents: read
 
-# One deployment at a time, and never cancel one halfway
+# Shared by both regions, so they can never deploy at the same time
 concurrency:
-  group: konnect-kong-dp
+  group: konnect-deploy
   cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Sync kong.yaml
+    name: Sync ${{ inputs.region }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      CONFIG: ${{ inputs.region == 'west' && 'kong.west.yaml' || 'kong.yaml' }}
       DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
       DECK_KONNECT_ADDR: https://us.api.konghq.com
     steps:
@@ -33,22 +42,22 @@ jobs:
         with:
           deck-version: "1.70.1"
 
-      - name: kong.yaml matches its sources
+      - name: Generated files match their sources
         run: |
           python3 build.py
-          git diff --exit-code -- kong.yaml
+          git diff --exit-code -- kong.yaml kong.west.yaml
 
       - name: Show changes
-        run: deck gateway diff kong.yaml
+        run: deck gateway diff "$CONFIG"
 
       - name: Stop if anything would be deleted
         if: ${{ !inputs.allow_deletes }}
         run: |
-          deck gateway diff kong.yaml --json-output > "$RUNNER_TEMP/diff.json"
+          deck gateway diff "$CONFIG" --json-output > "$RUNNER_TEMP/diff.json"
           python3 .github/scripts/check_deletes.py "$RUNNER_TEMP/diff.json"
 
       - name: Sync
-        run: deck gateway sync kong.yaml
+        run: deck gateway sync "$CONFIG"
 
-      - name: Konnect now matches kong.yaml
-        run: deck gateway diff kong.yaml --non-zero-exit-code
+      - name: Konnect now matches the file
+        run: deck gateway diff "$CONFIG" --non-zero-exit-code

@@ -1,0 +1,7 @@
+# West only. Use after values.yaml:  -f values.yaml -f values.west.yaml
+# Written by setup-west.sh
+env:
+  cluster_control_plane: "e3f6bd646f.us.cp.konghq.com:443"
+  cluster_server_name: "e3f6bd646f.us.cp.konghq.com"
+  cluster_telemetry_endpoint: "e3f6bd646f.us.tp.konghq.com:443"
+  cluster_telemetry_server_name: "e3f6bd646f.us.tp.konghq.com"
