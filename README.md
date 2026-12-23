@@ -138,6 +138,7 @@ Consequences:
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
 | `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
 | `.github/workflows/regression.yml` | Runs the regression tests on demand | Yes | Yes |
+| `.github/workflows/hurl.yml` | Runs the Hurl tests through a temporary tunnel | Yes | Yes |
 | `.github/scripts/check_deletes.py` | Stops a deployment that would delete entities | Rarely | Yes |
 | `tls.crt`, `tls.key`, `tls-west.crt`, `tls-west.key` | Data plane client certificates for Konnect mTLS, one pair per region | No | **Never** |
 | `lb.crt`, `lb.key`, `lb.pem` | Self-signed certificate for HAProxy | No | **Never** |
@@ -672,6 +673,25 @@ open tests/hurl-report/index.html
 - The secret and token are hidden in the report. Git ignores the report folder.
 - The load balancer picks the region for each call. To test every endpoint in both regions, use
   `tests/regression.py`.
+
+**From GitHub:** GitHub cannot reach this gateway directly, so open a temporary tunnel for the test. It
+needs the `KONG_API_SECRET` secret, holding a client secret of `kong-api`.
+
+```bash
+brew install cloudflared
+cloudflared tunnel --url http://localhost:9080      # prints an https://....trycloudflare.com address
+```
+
+In a second terminal, with that address:
+
+```bash
+gh workflow run hurl.yml -f address=https://some-words.trycloudflare.com
+```
+
+The log lists the status code, method, region and address of every call. Press Ctrl+C in the first
+terminal afterwards. While the tunnel is open, anyone who has its address can reach the gateway:
+`/health` and `/demo` answer without a login, and the other routes still need a token. The test
+traffic, including the access token, passes through Cloudflare.
 
 ### Test matrix
 

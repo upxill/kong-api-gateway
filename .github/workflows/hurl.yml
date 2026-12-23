@@ -1,0 +1,64 @@
+name: Hurl tests
+
+# Started by hand: Actions > Hurl tests > Run workflow
+# Calls every endpoint in tests/api.hurl through a tunnel that you open on the Mac first.
+on:
+  workflow_dispatch:
+    inputs:
+      address:
+        description: "Tunnel address, such as https://some-words.trycloudflare.com"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Call every endpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ADDRESS: ${{ inputs.address }}
+      HURL_VERSION: "8.1.0"
+      HURL_SHA256: c56222c8923d3940533ac3d7085f66cb6fa6c05639f33aaeef8d857ab70622f9
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check that Kong can be reached
+        run: |
+          case "$ADDRESS" in
+            https://*) ;;
+            *) echo "::error::The address must start with https://"; exit 1 ;;
+          esac
+          curl -sS --fail --retry 5 --retry-all-errors --max-time 10 "${ADDRESS%/}/health" ||
+            { echo "::error::Cannot reach Kong. Is the tunnel still open on the Mac?"; exit 1; }
+
+      - name: Install Hurl
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/hurl.deb" \
+            "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
+          echo "$HURL_SHA256  $RUNNER_TEMP/hurl.deb" | sha256sum --check
+          sudo apt-get install -y -qq "$RUNNER_TEMP/hurl.deb" > /dev/null
+
+      - name: Call every endpoint
+        env:
+          HURL_SECRET_client_secret: ${{ secrets.KONG_API_SECRET }}
+        run: |
+          [ -n "$HURL_SECRET_client_secret" ] ||
+            { echo "::error::The GitHub secret KONG_API_SECRET is missing"; exit 1; }
+          hurl --test --continue-on-error --variable "base=${ADDRESS%/}" \
+            --report-json "$RUNNER_TEMP/report" tests/api.hurl
+
+      - name: Endpoints and status codes
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/report/report.json" ] || exit 0
+          printf '%-6s %-7s %-7s %-7s %s\n' RESULT STATUS METHOD REGION ENDPOINT
+          jq -r '.[0].entries[] | select(.calls | length > 0) | . as $e | .calls[-1]
+            | [ (if all($e.asserts[]; .success) then "PASS" else "FAIL" end),
+                .response.status, .request.method,
+                (first(.response.headers[] | select(.name | ascii_downcase == "x-region") | .value) // "-"),
+                .request.url ] | @tsv' "$RUNNER_TEMP/report/report.json" |
+            while IFS=$'\t' read -r result status method region endpoint; do
+              printf '%-6s %-7s %-7s %-7s %s\n' "$result" "$status" "$method" "$region" "$endpoint"
+            done
