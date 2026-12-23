@@ -1,0 +1,40 @@
+openapi: 3.0.3
+info:
+  title: Gateway Health
+  version: 1.0.0
+  description: |
+    Tells a load balancer or monitoring tool whether the gateway is running and has loaded its
+    configuration. It does not check the backends. It needs no token.
+servers:
+  - url: https://localhost:9443
+    description: Local gateway. Works only on the machine that runs it.
+security: []
+tags:
+  - name: Health
+    description: Is the gateway up?
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: gatewayHealth
+      summary: Check the gateway
+      responses:
+        "200":
+          description: The gateway is up
+          headers:
+            X-Region:
+              description: The region that answered
+              schema:
+                type: string
+                enum: [east, west]
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+              example:
+                message: OK
+        "503":
+          description: No region is healthy. This answer comes from the load balancer.

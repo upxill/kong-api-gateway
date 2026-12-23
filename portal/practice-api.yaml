@@ -1,0 +1,429 @@
+openapi: 3.0.3
+info:
+  title: Practice API
+  version: 1.0.0
+  description: |
+    A practice API behind Kong Gateway. The backend is httpbin, which echoes back what you send.
+
+    Every call needs an access token from Microsoft Entra ID, and your app must be registered with
+    us first. See the **Getting access** guide.
+servers:
+  - url: https://localhost:9443
+    description: Local gateway. Works only on the machine that runs it.
+security:
+  - entraToken: []
+tags:
+  - name: Echo
+    description: Returns the request you sent
+  - name: Inspect
+    description: Shows what reaches the backend
+  - name: Test behaviour
+    description: Try out slow and failing backends
+  - name: Cached
+    description: Slow answers that Kong keeps for 30 seconds
+paths:
+  /httpbin/get:
+    get:
+      tags: [Echo]
+      operationId: echoGet
+      summary: Echo a GET request
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/post:
+    post:
+      tags: [Echo]
+      operationId: echoPost
+      summary: Echo a JSON body
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              order: 123
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/put:
+    put:
+      tags: [Echo]
+      operationId: echoPut
+      summary: Echo a PUT request
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              order: 123
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/patch:
+    patch:
+      tags: [Echo]
+      operationId: echoPatch
+      summary: Echo a PATCH request
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              order: 123
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/delete:
+    delete:
+      tags: [Echo]
+      operationId: echoDelete
+      summary: Echo a DELETE request
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/anything:
+    get:
+      tags: [Echo]
+      operationId: echoAnything
+      summary: Echo any request
+      description: Shown here as a GET. It accepts every method and also returns the method you used.
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/headers:
+    get:
+      tags: [Inspect]
+      operationId: listHeaders
+      summary: Show the headers the backend receives
+      description: Useful for checking what Kong adds, such as X-Consumer-Username, and what it removes, such as your token.
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/uuid:
+    get:
+      tags: [Inspect]
+      operationId: createUuid
+      summary: Get a random UUID
+      parameters:
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: A new UUID
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uuid:
+                    type: string
+                    format: uuid
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/delay/{seconds}:
+    get:
+      tags: [Test behaviour]
+      operationId: delay
+      summary: Wait, then answer
+      description: Kong waits 3 seconds and tries twice, so anything slower than 3 returns 504 after about 6 seconds.
+      parameters:
+        - name: seconds
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10
+          example: 1
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /httpbin/status/{code}:
+    get:
+      tags: [Test behaviour]
+      operationId: returnStatus
+      summary: Return the status code you ask for
+      description: The backend answers with this code and an empty body. Kong passes it on and does not retry it.
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 200
+            maximum: 599
+          example: 200
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: Empty body, if you asked for 200
+        default:
+          description: Empty body, with the code you asked for
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+  /cached/delay/{seconds}:
+    get:
+      tags: [Cached]
+      operationId: cachedDelay
+      summary: Wait, then answer
+      description: |
+        The first call takes as long as you ask for. Repeat calls within 30 seconds are answered from
+        Kong's cache. Kong gives up on the backend after 3 seconds, so use 1 or 2.
+      parameters:
+        - name: seconds
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10
+          example: 2
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The echoed request
+          headers:
+            X-Cache-Status:
+              description: Whether the answer came from the cache
+              schema:
+                type: string
+                enum: [Miss, Hit, Refresh, Bypass]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Echo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+components:
+  securitySchemes:
+    entraToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token from Microsoft Entra ID (client credentials flow)
+  parameters:
+    ClientName:
+      name: X-Client-Name
+      in: header
+      required: false
+      description: A name for your client, used in our logs
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,50}$"
+      example: my-app
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: Your own ID for tracing this request. We create one if you do not send it.
+      schema:
+        type: string
+      example: test-123
+  schemas:
+    Echo:
+      type: object
+      properties:
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        url:
+          type: string
+      additionalProperties: true
+    Error:
+      type: object
+      properties:
+        message:
+          type: string
+        request_id:
+          type: string
+      additionalProperties: true
+  responses:
+    Echo:
+      description: The echoed request
+      headers:
+        X-Correlation-ID:
+          description: The ID to quote when you report a problem
+          schema:
+            type: string
+        X-Tier:
+          description: Your app's tier
+          schema:
+            type: string
+            enum: [gold, silver]
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Echo"
+    BadRequest:
+      description: X-Client-Name is not valid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: The token is missing, expired or not valid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The token is valid, but your app is not registered with us
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: You have reached your tier's limit
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    GatewayTimeout:
+      description: The backend took too long to answer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
