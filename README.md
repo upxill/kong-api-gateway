@@ -130,9 +130,12 @@ Consequences:
 | `portal/*-api.yaml` | OpenAPI descriptions, one for each published API | Yes | Yes |
 | `portal/getting-access.md`, `home.md` | Other pages of the developer portal | Yes | Yes |
 | `portal/setup-portal.py` | Creates or updates the portal in Konnect | Rarely | Yes |
+| `tests/regression.py` | Checks gateway behaviour in both regions | Yes | Yes |
+| `tests/load.js` | k6 load test for the demo backends | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
 | `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
+| `.github/workflows/regression.yml` | Tests the gateway after each deployment, on a self-hosted runner | Yes | Yes |
 | `.github/scripts/check_deletes.py` | Stops a deployment that would delete entities | Rarely | Yes |
 | `tls.crt`, `tls.key`, `tls-west.crt`, `tls-west.key` | Data plane client certificates for Konnect mTLS, one pair per region | No | **Never** |
 | `lb.crt`, `lb.key`, `lb.pem` | Self-signed certificate for HAProxy | No | **Never** |
@@ -364,6 +367,7 @@ planes: GitHub's runners cannot reach Minikube, so Helm and HAProxy changes stay
 |---|---|---|
 | Checks | Pull request, push to `main` | Looks for committed keys; checks Lua syntax, that the generated files are up to date, and the decK, Helm and HAProxy files. Pull requests also show the Konnect diff for each region. |
 | Deploy to Konnect | Manual, `main` only, one region per run | Diffs, stops on deletions, syncs, then confirms that no drift remains. Runs queue, so the regions never deploy together. |
+| Regression tests | After each successful deployment, or manual | Runs `tests/regression.py` against the region just deployed, bypassing HAProxy. A manual run can test both regions and add a short load test. |
 
 Setup: store a Konnect token as the repository secret `KONNECT_TOKEN`. Prefer a system
 account token limited to `kong-dp-east` and `kong-dp-west` over a personal one.
@@ -372,8 +376,20 @@ Flow:
 
 1. Branch, edit, run `python3 build.py`, open a pull request, review both diffs, merge.
 2. Run **Actions > Deploy to Konnect** with region `east`.
-3. Test east directly (see below). Stop here if anything looks wrong: west is untouched.
-4. Run the workflow again with region `west`, and repeat the test.
+3. Wait for **Regression tests** to pass for east. Stop here if they fail: west is untouched.
+4. Run the deployment again with region `west`, and wait for its tests.
+
+The tests report a problem; they do not block or undo a deployment.
+
+#### Self-hosted runner
+
+GitHub cannot reach Minikube, so the regression workflow runs on this Mac, on a runner labelled
+`kong-mac`. It needs the repository secrets `KONG_API_SECRET` and `REPORTS_APP_SECRET`. If the Mac
+is asleep or the runner is stopped, the tests wait in a queue; deployments are not affected.
+
+**A self-hosted runner runs workflow code as your user on your Mac.** Anyone who can push to the
+repository could make it run theirs. Keep the repository private, limit who can push, never use
+this runner with a public repository, and remove it when it is no longer needed.
 
 Set `allow_deletes` only after reviewing the deletions. To test one region, bypass HAProxy:
 
@@ -614,6 +630,53 @@ To issue a new secret (**this invalidates the current one**, including in Postma
 az ad app credential reset --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb --query password -o tsv | tr -d '\n' | pbcopy
 ```
 
+### Regression tests
+
+`tests/regression.py` checks 16 behaviours through the load balancer, most of them in both
+regions: routing, `400`, `401`, `404`, `429` and `504` answers, consumer matching, token removal,
+correlation IDs, caching, separation of cached answers between apps, and balancing.
+
+```bash
+read -s "CLIENT_SECRET?kong-api secret: "; export CLIENT_SECRET
+read -s "REPORTS_SECRET?reports-app secret: "; export REPORTS_SECRET
+python3 tests/regression.py --all
+```
+
+Through the load balancer, run it after **both** regions are deployed; until then they are meant to
+differ. To test one region directly, start its port-forward and run
+`REGIONS=east BASE_URL=https://localhost:8443 python3 tests/regression.py --all`.
+It takes about a minute, and longer if an earlier run has used up a rate limit. Without the
+secrets, only the tests that need no token run.
+
+Not covered: an app that is not a consumer (`403`), log contents, and failover.
+
+When you add or change a route, plugin or limit, update the tests in the same pull request.
+
+### Load tests
+
+`tests/load.js` uses [k6](https://k6.io) (`brew install k6`).
+
+| Profile | Load | Use it to |
+|---|---|---|
+| `smoke` (default) | 5 requests a second for 20 seconds | Check that the test works |
+| `load` | 50 a second for 2 minutes | See normal behaviour |
+| `stress` | Up to 800 a second, stops when it struggles | Find the limit |
+| `soak` | 20 a second for 15 minutes | Look for slow leaks |
+
+```bash
+k6 run tests/load.js
+k6 run -e PROFILE=load tests/load.js
+k6 run -e PROFILE=stress -e TARGET=/health tests/load.js
+```
+
+- **It only targets `/demo` and `/health`.** `/httpbin` and `/cached` reach a public server that
+  belongs to someone else, so the script refuses them.
+- `/health` measures Kong alone. `/demo` adds the backends. Neither includes the token check, rate
+  limit or logging, so real routes will be slower.
+- A run fails if more than 1% of requests fail, or if the slowest 5% take over 500 ms.
+- **The numbers describe this laptop**, which runs k6, HAProxy, two clusters and the backends at
+  once. Use them to compare one change with another, not to plan production capacity.
+
 ### Test matrix
 
 | # | Request | Expected |
@@ -852,7 +915,9 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Terraform state in Git has no locking | Two applies could conflict | Move to Azure Storage or HCP Terraform before a second person applies |
 | `/demo` is open to anyone who can reach the gateway | Fine for echo servers on one laptop, not for real services | Remove it, or add `openid-connect` to the `demo` service |
 | A region with failed backends still receives traffic | Callers get `503` from that region | Give HAProxy or Front Door a deeper check, if the backends are not shared between regions |
-| No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
+| Failed tests do not stop the next region | Someone can deploy west after east has failed | Join both deployments and tests in one workflow, with a runner that is always on |
+| The test runner is a personal Mac | Not always available, and workflow code runs on it | Use a runner inside the AKS network |
+| Load tests do not cover authenticated routes | The cost of token checks, limits and logging is not measured | Add `openid-connect` to a route with a private backend, and test that |
 | The portal's API description is maintained by hand | It can drift from the real routes | Review both in the same pull request |
 | Rate limits are counted per node | The real limit grows with regions and replicas | Use `strategy: redis` with a shared Redis |
 | Requests with a missing or bad token are not rate limited | Someone can still flood the gateway | Add a limit by IP address, or use the load balancer's or Front Door's |
@@ -875,7 +940,7 @@ Clients --> Azure Front Door (TLS, WAF, health probes)
 | Kong | 3+ replicas, autoscaling, disruption budget, zone spreading, original CPU and memory requests |
 | Edge | Front Door with equal priority and weight for active-active; origins accept traffic only from it |
 | Secrets | Azure Key Vault for certificates and credentials; one data plane certificate per region |
-| Config rollout | Extend the existing pipeline with an approval gate and a smoke test after each region |
+| Config rollout | Extend the existing pipeline with an approval gate, and run `tests/regression.py` after each region |
 | Infrastructure | Extend Terraform to AKS, networking and Front Door, with state in a remote backend that supports locking |
 | Konnect outage | Configure Kong's fallback configuration storage (Azure Blob is supported) so new pods can start without the control plane |
 | Observability | Ship logs from both regions to one platform, tagged with the region |
