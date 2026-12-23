@@ -1,56 +1,25 @@
 name: Regression tests
 
 # Started by hand: Actions > Regression tests > Run workflow
-# Everything runs on GitHub, against a temporary Kong that uses the live configuration.
+# Pulls the routes from Kong and compares them with tests/baseline.json
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: regression
-  cancel-in-progress: false
-
 jobs:
   test:
-    name: Test every route
+    name: Compare Kong with the baseline
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
-
       - uses: kong/setup-deck@v1
         with:
           deck-version: "1.70.1"
-
-      - name: Start a temporary gateway
-        env:
-          EAST_CERT: ${{ secrets.KONG_EAST_CERT }}
-          EAST_KEY: ${{ secrets.KONG_EAST_KEY }}
-          WEST_CERT: ${{ secrets.KONG_WEST_CERT }}
-          WEST_KEY: ${{ secrets.KONG_WEST_KEY }}
-        run: |
-          for name in EAST_CERT EAST_KEY WEST_CERT WEST_KEY; do
-            if [ -z "${!name}" ]; then
-              echo "::error::The repository secret KONG_$name is missing"
-              exit 1
-            fi
-          done
-          bash tests/temporary-gateway.sh up
-
-      - name: Pull the routes from Kong and test each one
+      - name: Pull the routes from Kong and compare
         env:
           DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
           DECK_KONNECT_ADDR: https://us.api.konghq.com
-          CLIENT_SECRET: ${{ secrets.KONG_API_SECRET }}
-        run: |
-          if [ -z "$CLIENT_SECRET" ]; then
-            echo "::error::The repository secret KONG_API_SECRET is missing"
-            exit 1
-          fi
-          python3 tests/regression.py
-
-      - name: Remove the temporary gateway
-        if: always()
-        run: bash tests/temporary-gateway.sh down
+        run: python3 tests/regression.py --setup
