@@ -130,7 +130,6 @@ Consequences:
 | `portal/*-api.yaml` | OpenAPI descriptions, one for each published API | Yes | Yes |
 | `portal/getting-access.md`, `home.md` | Other pages of the developer portal | Yes | Yes |
 | `portal/setup-portal.py` | Creates or updates the portal in Konnect | Rarely | Yes |
-| `tests/load.js` | k6 load test for the demo backends | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
 | `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
@@ -615,31 +614,6 @@ To issue a new secret (**this invalidates the current one**, including in Postma
 az ad app credential reset --id f23750c7-ecd1-4ab7-b9cd-18b340dd67eb --query password -o tsv | tr -d '\n' | pbcopy
 ```
 
-### Load tests
-
-`tests/load.js` uses [k6](https://k6.io) (`brew install k6`).
-
-| Profile | Load | Use it to |
-|---|---|---|
-| `smoke` (default) | 5 requests a second for 20 seconds | Check that the test works |
-| `load` | 50 a second for 2 minutes | See normal behaviour |
-| `stress` | Up to 800 a second, stops when it struggles | Find the limit |
-| `soak` | 20 a second for 15 minutes | Look for slow leaks |
-
-```bash
-k6 run tests/load.js
-k6 run -e PROFILE=load tests/load.js
-k6 run -e PROFILE=stress -e TARGET=/health tests/load.js
-```
-
-- **It only targets `/demo` and `/health`.** `/httpbin` and `/cached` reach a public server that
-  belongs to someone else, so the script refuses them.
-- `/health` measures Kong alone. `/demo` adds the backends. Neither includes the token check, rate
-  limit or logging, so real routes will be slower.
-- A run fails if more than 1% of requests fail, or if the slowest 5% take over 500 ms.
-- **The numbers describe this laptop**, which runs k6, HAProxy, two clusters and the backends at
-  once. Use them to compare one change with another, not to plan production capacity.
-
 ### Test matrix
 
 | # | Request | Expected |
@@ -879,7 +853,6 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | `/demo` is open to anyone who can reach the gateway | Fine for echo servers on one laptop, not for real services | Remove it, or add `openid-connect` to the `demo` service |
 | A region with failed backends still receives traffic | Callers get `503` from that region | Give HAProxy or Front Door a deeper check, if the backends are not shared between regions |
 | No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
-| Load tests do not cover authenticated routes | The cost of token checks, limits and logging is not measured | Add `openid-connect` to a route with a private backend, and test that |
 | The portal's API description is maintained by hand | It can drift from the real routes | Review both in the same pull request |
 | Rate limits are counted per node | The real limit grows with regions and replicas | Use `strategy: redis` with a shared Redis |
 | Requests with a missing or bad token are not rate limited | Someone can still flood the gateway | Add a limit by IP address, or use the load balancer's or Front Door's |
