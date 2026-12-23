@@ -15,7 +15,8 @@ consumers:
   custom_id: 6763401a-61a3-4ab9-8157-e03daa93a9a4
   groups:
   - name: silver
-# Plugins that apply to one tier only
+# Plugins that apply to one tier only. Kong runs one instance of a plugin per request, and these
+# win over one on a service, so headers for every caller must be listed in each tier.
 plugins:
 - name: response-transformer
   consumer_group: gold
@@ -24,6 +25,7 @@ plugins:
     add:
       headers:
       - "X-Tier:gold"
+      - "X-Processed-By:kong"
 - name: response-transformer
   consumer_group: silver
   enabled: true
@@ -31,6 +33,7 @@ plugins:
     add:
       headers:
       - "X-Tier:silver"
+      - "X-Processed-By:kong"
 # Requests per minute for each app in the tier. Counted separately in each region.
 - name: rate-limiting-advanced
   consumer_group: gold
@@ -225,7 +228,7 @@ services:
       groups_claim:
       - groups
       groups_required: null
-      hide_credentials: false
+      hide_credentials: true
       http_proxy: null
       http_proxy_authorization: null
       http_version: 1.1
@@ -461,6 +464,13 @@ services:
     - grpcs
     - http
     - https
+  # The token is already verified, so do not pass it to the backend
+  - name: request-transformer
+    enabled: true
+    config:
+      remove:
+        headers:
+        - Authorization
   # Runs before every other plugin, including openid-connect
   - name: pre-function
     enabled: true
@@ -473,8 +483,6 @@ services:
     config:
       access:
       - "@lua/post-access.lua"
-      header_filter:
-      - "@lua/post-header-filter.lua"
       body_filter:
       - "@lua/post-body-filter.lua"
   # Gives each request an ID, or keeps the one the caller sent
@@ -511,6 +519,25 @@ services:
     request_buffering: true
     response_buffering: true
     strip_path: true
+  # Same backend, but Kong reuses answers for 30 seconds. Each consumer has its own copies.
+  - name: cached-route
+    paths:
+    - /cached
+    protocols:
+    - https
+    strip_path: true
+    plugins:
+    - name: proxy-cache
+      enabled: true
+      config:
+        strategy: memory
+        cache_ttl: 30
+        request_method:
+        - GET
+        response_code:
+        - 200
+        content_type:
+        - application/json
   write_timeout: 3000
 # Practice service. It has no token check, so do not put real data behind it.
 - name: demo
