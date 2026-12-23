@@ -131,6 +131,7 @@ Consequences:
 | `portal/getting-access.md`, `home.md` | Other pages of the developer portal | Yes | Yes |
 | `portal/setup-portal.py` | Creates or updates the portal in Konnect | Rarely | Yes |
 | `tests/regression.py` | Finds every route in Kong and tests it | Rarely | Yes |
+| `tests/temporary-gateway.sh` | Starts a throwaway copy of the gateway for the tests on GitHub | Rarely | Yes |
 | `tests/baseline.json` | **Generated.** The accepted setup, without secrets | No, use `--save` | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
@@ -367,7 +368,7 @@ planes: GitHub's runners cannot reach Minikube, so Helm and HAProxy changes stay
 |---|---|---|
 | Checks | Pull request, push to `main` | Looks for committed keys; checks Lua syntax, that the generated files are up to date, and the decK, Helm and HAProxy files. Pull requests also show the Konnect diff for each region. |
 | Deploy to Konnect | Manual, `main` only, one region per run | Diffs, stops on deletions, syncs, then confirms that no drift remains. Runs queue, so the regions never deploy together. |
-| Regression tests | Manual | Compares the live setup with the baseline on GitHub's servers, then calls every route from a self-hosted runner on this Mac |
+| Regression tests | Manual | Starts a temporary Kong on GitHub with the live configuration, compares the setup with the baseline, and calls every route |
 
 Setup: store a Konnect token as the repository secret `KONNECT_TOKEN`. Prefer a system
 account token limited to `kong-dp-east` and `kong-dp-west` over a personal one.
@@ -640,10 +641,21 @@ It needs `DECK_KONNECT_TOKEN`, and `CLIENT_SECRET` for the calls with a token.
 - It calls each route's base path, not every address under it, and skips regex routes.
 - With a token it sends only `GET`, `HEAD` or `OPTIONS`, so it cannot change data.
 
-**From GitHub:** Actions > Regression tests > Run workflow. Calling the routes needs a runner
-labelled `kong-mac` on this Mac and the repository secret `KONG_API_SECRET`. A self-hosted runner
-runs workflow code as your user, so keep the repository private, limit who can push, and stop the
-runner when you are not using it.
+**From GitHub:** Actions > Regression tests > Run workflow. Nothing runs on this Mac. GitHub starts
+one Kong for each region, which joins its real control plane and receives the live configuration.
+It also starts the two demo backends, and HAProxy with this repository's `haproxy.cfg`. All of it is
+removed after the run.
+
+| Tested on GitHub | Not tested on GitHub |
+|---|---|
+| The live configuration in Konnect | The data planes and clusters on this Mac |
+| The real Kong version, plugins and Entra ID login | Helm values, apart from the version and addresses |
+| `haproxy.cfg` | The HAProxy container on this Mac |
+
+To test this Mac's own gateway, run the script here. The workflow needs these repository secrets:
+`KONNECT_TOKEN`, `KONG_API_SECRET`, `KONG_EAST_CERT`, `KONG_EAST_KEY`, `KONG_WEST_CERT` and
+`KONG_WEST_KEY`. During a run, Konnect shows two extra nodes named `github-test-east` and
+`github-test-west`; they then appear as disconnected for a while.
 
 ### Test matrix
 
@@ -789,6 +801,7 @@ done
 |---|---|---|
 | `tls.crt` (east) | 10 years | Register a new certificate in `kong-dp-east`, update the Kubernetes secret, restart Kong |
 | `tls-west.crt` (west) | 3 years | Move the old pair away, run `setup-west.sh`, update the Kubernetes secret, restart Kong |
+| Copies of both certificates in GitHub | Same as above | Set the `KONG_EAST_*` and `KONG_WEST_*` secrets again |
 | `lb.crt` (HAProxy) | 1 year | Repeat section 4.7 |
 | Entra client secrets | 1 year by default | `az ad app credential reset`, then update every caller |
 | Konnect token in GitHub | Set when created | `gh secret set KONNECT_TOKEN` |
@@ -883,7 +896,7 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Terraform state in Git has no locking | Two applies could conflict | Move to Azure Storage or HCP Terraform before a second person applies |
 | `/demo` is open to anyone who can reach the gateway | Fine for echo servers on one laptop, not for real services | Remove it, or add `openid-connect` to the `demo` service |
 | A region with failed backends still receives traffic | Callers get `503` from that region | Give HAProxy or Front Door a deeper check, if the backends are not shared between regions |
-| Regression tests are started by hand and do not block a deployment | Someone can forget | Start them from the deployment once GitHub can reach the data planes, such as on AKS |
+| Regression tests are started by hand, after a deployment | Someone can forget, and a bad change is found once it is live | Start them from the deployment, or test a change against a separate control plane first |
 | The portal's API description is maintained by hand | It can drift from the real routes | Review both in the same pull request |
 | Rate limits are counted per node | The real limit grows with regions and replicas | Use `strategy: redis` with a shared Redis |
 | Requests with a missing or bad token are not rate limited | Someone can still flood the gateway | Add a limit by IP address, or use the load balancer's or Front Door's |
