@@ -36,3 +36,6 @@ __pycache__/
 
 # GitHub Actions runner. Holds credentials, and belongs outside this folder.
 actions-runner/
+
+# Hurl HTML report, replaced on every run
+tests/hurl-report/

@@ -131,6 +131,7 @@ Consequences:
 | `portal/getting-access.md`, `home.md` | Other pages of the developer portal | Yes | Yes |
 | `portal/setup-portal.py` | Creates or updates the portal in Konnect | Rarely | Yes |
 | `tests/regression.py` | Finds every route in Kong and tests it | Rarely | Yes |
+| `tests/api.hurl` | Hurl test: every endpoint and the status code it should return | Yes | Yes |
 | `tests/report.csv` | **Generated.** Every endpoint and its status codes from the last full run | No | Yes |
 | `tests/baseline.json` | **Generated.** The accepted setup, without secrets | No, use `--save` | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
@@ -651,6 +652,26 @@ It needs `DECK_KONNECT_TOKEN`, and `CLIENT_SECRET` for the calls with a token.
 - **Shown from `tests/report.csv`:** every endpoint with its status codes, and when they were tested.
   GitHub cannot reach this gateway, so these come from the last full run on this Mac. A failure in that
   file fails the workflow, and an endpoint that is not in it is reported as skipped.
+
+### Endpoint tests with Hurl
+
+`tests/api.hurl` is a plain text list of endpoints and the status code each should return. Hurl gets
+the token itself, then calls every endpoint through the load balancer.
+
+```bash
+brew install hurl
+export HURL_SECRET_client_secret="$CLIENT_SECRET"
+hurl --test --insecure --continue-on-error --variable base=https://localhost:9443 \
+  --report-html tests/hurl-report tests/api.hurl
+open tests/hurl-report/index.html
+```
+
+- **Adding an endpoint:** add its method, address and expected status code to the file.
+- `--insecure` accepts the self-signed gateway certificate. The call to Entra ID turns that off, so its
+  certificate is still checked.
+- The secret and token are hidden in the report. Git ignores the report folder.
+- The load balancer picks the region for each call. To test every endpoint in both regions, use
+  `tests/regression.py`.
 
 ### Test matrix
 
