@@ -97,7 +97,9 @@ upstreams:
   - target: backend-b.backends.svc.cluster.local:80
     weight: 100
 services:
-- connect_timeout: 60000
+# Timeouts are in milliseconds and apply to each attempt, so the longest wait for a
+# slow GET is read_timeout x (retries + 1).
+- connect_timeout: 2000
   enabled: true
   host: httpbin.konghq.com
   name: httpbin
@@ -495,8 +497,8 @@ services:
         request.headers.cookie: return nil
   port: 443
   protocol: https
-  read_timeout: 60000
-  retries: 5
+  read_timeout: 3000
+  retries: 1
   routes:
   - https_redirect_status_code: 426
     name: httpbin-route
@@ -510,7 +512,7 @@ services:
     request_buffering: true
     response_buffering: true
     strip_path: true
-  write_timeout: 60000
+  write_timeout: 3000
 # Practice service. It has no token check, so do not put real data behind it.
 - name: demo
   # The upstream's name goes here instead of a real hostname
