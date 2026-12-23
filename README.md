@@ -108,7 +108,7 @@ Consequences:
 
 | Path | Purpose | Edit | Commit |
 |---|---|---|---|
-| `kong.template.yaml` | Services, routes, consumers, groups and plugins, with `@lua/...` placeholders | Yes | Yes |
+| `kong.template.yaml` | Services, routes, upstreams, consumers, groups and plugins, with `@lua/...` placeholders | Yes | Yes |
 | `lua/pre-access.lua` | `pre-function`, access phase | Yes | Yes |
 | `lua/post-access.lua` | `post-function`, access phase | Yes | Yes |
 | `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
@@ -125,6 +125,7 @@ Consequences:
 | `terraform/check_state.py` | Looks for secrets in the state | Rarely | Yes |
 | `terraform/terraform.tfstate`, `.terraform.lock.hcl` | State and provider versions, written by Terraform | **Never by hand** | Yes |
 | `haproxy.cfg` | Load balancer configuration | Yes | Yes |
+| `k8s/demo-backends.yaml` | Two practice backends, applied to both clusters | Yes | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
 | `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
@@ -361,7 +362,7 @@ with its Enterprise plan. To roll back, revert the commit, merge, and deploy eac
 | Tool | Owns |
 |---|---|
 | Terraform | Konnect control planes, Entra ID application and service principal. Later AKS and Front Door. |
-| decK | Services, routes, consumers, groups, plugins and Lua |
+| decK | Services, routes, upstreams, consumers, groups, plugins and Lua |
 | Neither (manual) | Calling apps such as `reports-app`, client secrets, data plane certificates, Helm, HAProxy |
 
 Never let both tools manage the same object.
@@ -479,6 +480,30 @@ One JSON entry per request on stdout, holding request, response, latencies, rout
 service. `Authorization` and `Cookie` headers are removed. Bodies are truncated to 2,000
 characters.
 
+### Upstream `demo-backends`
+
+The `demo` service (`/demo`) points to an upstream, not to a host. The upstream has two targets,
+`backend-a` and `backend-b`, and Kong shares requests between them.
+
+| Setting | Value | Effect |
+|---|---|---|
+| `algorithm` | `round-robin` | Shares requests by weight |
+| Target `weight` | 100 each | An even split. Use 90 and 10 for a canary release. |
+| `healthchecks.active` | Every 5 seconds, 2 results to change state | Removes a failed target and brings it back by itself |
+| `retries` on the service | 5 | A failed connection is retried on another target, which hides most failures from the caller |
+
+- Kong looks up the targets inside each cluster, so each region uses its own backends.
+- Every Kong node checks health separately. Nodes can briefly disagree.
+- When every target is down, Kong returns `503`.
+- `/health` does not cover this. HAProxy keeps sending traffic to a region whose backends are down.
+- `/demo` has no token check and no rate limit. Do not put real data behind it.
+
+Set it up in both clusters before syncing the configuration:
+
+```bash
+for c in kong-east kong-west; do kubectl --context $c apply -f k8s/demo-backends.yaml; done
+```
+
 ### request-termination on `/health`
 
 Returns `200` without contacting an upstream. It proves that the node is up and has loaded
@@ -540,7 +565,18 @@ code -X POST $BASE/httpbin/post -H "Authorization: Bearer $TOKEN" \
 
 Expected output: `200`, `401`, `400`, `200`, `200`.
 
-### Failover
+### Backend load balancing
+
+```bash
+demo() { for i in {1..20}; do curl -sk -w " %{http_code}\n" https://localhost:9443/demo | tr -d '\n'; echo; done | sort | uniq -c; }
+scale_b() { for c in kong-east kong-west; do kubectl --context $c scale deployment/backend-b -n backends --replicas=$1; done; }
+
+demo                         # A and B, about half each
+scale_b 0; sleep 15; demo    # A only, all 200
+scale_b 1; sleep 30; demo    # both again
+```
+
+### Region failover
 
 ```bash
 regions() { for i in {1..6}; do curl -sk -o /dev/null -D - https://localhost:9443/httpbin/get | grep -i x-region; done; }
@@ -564,6 +600,7 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | `/health` live in both regions | Confirmed (HAProxy routes only to nodes that pass it) |
 | HTTPS on HAProxy | Confirmed on the gateway |
 | Failover and recovery | Confirmed with mock gateways only |
+| Load balancing between `backend-a` and `backend-b` | Configured; results not recorded |
 | Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
 | Token removed before the upstream; `X-Client-Name` and correlation ID passed on | Confirmed on the gateway |
 | `kong-api` matched to its consumer, identity headers sent upstream | Confirmed on the gateway |
@@ -646,6 +683,7 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `X-Tier` or access differs between requests | Only one region has the latest configuration | Check `X-Region`, then deploy the other region |
 | `429` | The app has reached its tier's limit | Wait for the seconds in `Retry-After`, or move the app to another tier |
 | `405` HTML page | Response from httpbin: method and path do not match | GET `/get`, POST `/post` |
+| `503` from Kong on `/demo` | Every target is unhealthy, or the backends are not installed in that region | `kubectl get pods -n backends` in both clusters |
 | `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
 | `AADSTS7000215` | Wrong or replaced secret, or no Postman environment selected | Update the stored secret |
 | `500` | Usually a Lua error | Check the pod logs in both regions |
@@ -706,6 +744,8 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Certificate verification is off between HAProxy and Kong | No protection against interception | Use trusted certificates |
 | Terraform is not checked in CI | A broken file is found only when planning | Add `terraform fmt -check` and `terraform validate` to Checks |
 | Terraform state in Git has no locking | Two applies could conflict | Move to Azure Storage or HCP Terraform before a second person applies |
+| `/demo` is open to anyone who can reach the gateway | Fine for echo servers on one laptop, not for real services | Remove it, or add `openid-connect` to the `demo` service |
+| A region with failed backends still receives traffic | Callers get `503` from that region | Give HAProxy or Front Door a deeper check, if the backends are not shared between regions |
 | No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
 | Rate limits are counted per node | The real limit grows with regions and replicas | Use `strategy: redis` with a shared Redis |
 | Requests with a missing or bad token are not rate limited | Someone can still flood the gateway | Add a limit by IP address, or use the load balancer's or Front Door's |

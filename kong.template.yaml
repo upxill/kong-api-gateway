@@ -71,6 +71,30 @@ routes:
     config:
       status_code: 200
       message: OK
+# Two interchangeable backends that Kong balances between
+upstreams:
+- name: demo-backends
+  algorithm: round-robin
+  healthchecks:
+    active:
+      type: http
+      http_path: /
+      timeout: 1
+      # Bring a stopped target back after 2 good checks
+      healthy:
+        interval: 5
+        successes: 2
+      # Take a failing target out after 2 bad checks
+      unhealthy:
+        interval: 5
+        http_failures: 2
+        tcp_failures: 2
+        timeouts: 2
+  targets:
+  - target: backend-a.backends.svc.cluster.local:80
+    weight: 100
+  - target: backend-b.backends.svc.cluster.local:80
+    weight: 100
 services:
 - connect_timeout: 60000
   enabled: true
@@ -486,3 +510,18 @@ services:
     response_buffering: true
     strip_path: true
   write_timeout: 60000
+# Practice service. It has no token check, so do not put real data behind it.
+- name: demo
+  # The upstream's name goes here instead of a real hostname
+  host: demo-backends
+  protocol: http
+  port: 80
+  connect_timeout: 2000
+  retries: 5
+  routes:
+  - name: demo-route
+    paths:
+    - /demo
+    protocols:
+    - https
+    strip_path: true
