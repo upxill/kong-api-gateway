@@ -1,0 +1,47 @@
+openapi: 3.0.3
+info:
+  title: Load Balancing Demo
+  version: 1.0.0
+  description: |
+    Two identical backends, A and B, behind one address. Kong shares requests between them and
+    skips one that stops working.
+
+    This is a practice endpoint. It needs no token and has no rate limit.
+servers:
+  - url: https://localhost:9443
+    description: Local gateway. Works only on the machine that runs it.
+security: []
+tags:
+  - name: Demo
+    description: See which backend answers
+paths:
+  /demo:
+    get:
+      tags: [Demo]
+      operationId: whichBackend
+      summary: See which backend answers
+      description: Call it several times to see both backends take turns.
+      responses:
+        "200":
+          description: The backend that answered
+          headers:
+            X-Region:
+              description: The region that handled the request
+              schema:
+                type: string
+                enum: [east, west]
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: Hello from backend A
+        "503":
+          description: Both backends are down
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                additionalProperties: true

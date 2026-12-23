@@ -69,6 +69,7 @@ Properties that matter to the design:
 | Namespace / Helm release | `kong` / `kong` |
 | Entra tenant ID | `d2b71c13-af02-4110-8fba-7459cec3dd52` |
 | Entra app (client) ID | `f23750c7-ecd1-4ab7-b9cd-18b340dd67eb` (`kong-api`) |
+| Developer portal | `https://c60bd11b564a.us.kongportals.com` (`kong-practice`) |
 | Calling apps | `kong-api` (gold), `reports-app` `6763401a-61a3-4ab9-8157-e03daa93a9a4` (silver) |
 
 These are identifiers, not credentials. Treat the repository as private anyway.
@@ -126,6 +127,9 @@ Consequences:
 | `terraform/terraform.tfstate`, `.terraform.lock.hcl` | State and provider versions, written by Terraform | **Never by hand** | Yes |
 | `haproxy.cfg` | Load balancer configuration | Yes | Yes |
 | `k8s/demo-backends.yaml` | Two practice backends, applied to both clusters | Yes | Yes |
+| `portal/*-api.yaml` | OpenAPI descriptions, one for each published API | Yes | Yes |
+| `portal/getting-access.md`, `home.md` | Other pages of the developer portal | Yes | Yes |
+| `portal/setup-portal.py` | Creates or updates the portal in Konnect | Rarely | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
 | `.github/workflows/deploy.yml` | CD: manual sync to Konnect from `main` | Yes | Yes |
@@ -324,6 +328,33 @@ To change an app's tier, edit its group. To revoke it, remove the consumer: the 
 `403`, even with a token that is still valid. Removing one is a deletion, so the deployment needs
 `allow_deletes`. Until both regions are deployed, the app still works in the other one.
 
+### Developer portal
+
+A private Konnect portal documents every route the gateway serves. Visitors must sign up, be
+approved, and sign in.
+
+| API | Routes | Token |
+|---|---|---|
+| Practice API | `/httpbin`, `/cached` | Required |
+| Load Balancing Demo | `/demo` | None |
+| Gateway Health | `/health` | None |
+
+`/httpbin` passes on every httpbin path. The portal describes the useful ones, not all of them.
+
+```bash
+python3 portal/setup-portal.py     # uses DECK_KONNECT_TOKEN; run again after any edit
+```
+
+It is **documentation only**. The APIs are not linked to Kong services and have no auth strategy, so
+the portal cannot change the gateway. Apps are still onboarded as described above.
+
+Before turning on self-service registration, test it on a separate service. Konnect would then
+apply its own authentication to the linked service, next to the `openid-connect` plugin and
+consumers managed here, and decK may see those additions as entities to delete.
+
+To add an API, write its OpenAPI file in `portal/` and list it in `setup-portal.py`. Update these
+files in the same pull request as any route, limit or timeout change.
+
 ### CI/CD
 
 GitHub Actions covers the gateway configuration in Konnect. It does not touch the data
@@ -363,6 +394,7 @@ with its Enterprise plan. To roll back, revert the commit, merge, and deploy eac
 |---|---|
 | Terraform | Konnect control planes, Entra ID application and service principal. Later AKS and Front Door. |
 | decK | Services, routes, upstreams, consumers, groups, plugins and Lua |
+| `portal/setup-portal.py` | Developer portal and its published APIs |
 | Neither (manual) | Calling apps such as `reports-app`, client secrets, data plane certificates, Helm, HAProxy |
 
 Never let both tools manage the same object.
@@ -671,6 +703,8 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | Removing and restoring a failed backend | Configured; results not recorded |
 | Timeouts and retries: `GET` tried twice, `POST` once | Confirmed on the gateway |
 | Caching, and token removal with built-in plugins | Configured; results not recorded |
+| Developer portal created and API published | Confirmed in Konnect |
+| Developer sign-up, approval and sign-in on the portal | Confirmed on the portal |
 | Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
 | Token removed before the upstream; `X-Client-Name` and correlation ID passed on | Confirmed on the gateway |
 | `kong-api` matched to its consumer, identity headers sent upstream | Confirmed on the gateway |
@@ -778,7 +812,7 @@ az ad app delete --id 6763401a-61a3-4ab9-8157-e03daa93a9a4
 az group delete --name rg-kong
 ```
 
-Then delete `kong-dp-east` and `kong-dp-west` in Konnect. Terraform's `prevent_destroy` does not
+Delete the `kong-practice` portal and its three APIs in Konnect. Then delete `kong-dp-east` and `kong-dp-west` in Konnect. Terraform's `prevent_destroy` does not
 stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` as well.
 
 ---
@@ -819,6 +853,7 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | `/demo` is open to anyone who can reach the gateway | Fine for echo servers on one laptop, not for real services | Remove it, or add `openid-connect` to the `demo` service |
 | A region with failed backends still receives traffic | Callers get `503` from that region | Give HAProxy or Front Door a deeper check, if the backends are not shared between regions |
 | No automated test after a deployment | A bad change is found by hand | Needs data planes that GitHub can reach, such as AKS |
+| The portal's API description is maintained by hand | It can drift from the real routes | Review both in the same pull request |
 | Rate limits are counted per node | The real limit grows with regions and replicas | Use `strategy: redis` with a shared Redis |
 | Requests with a missing or bad token are not rate limited | Someone can still flood the gateway | Add a limit by IP address, or use the load balancer's or Front Door's |
 
