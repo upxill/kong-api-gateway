@@ -1,0 +1,184 @@
+{
+  "east": {
+    "app kong-api": {
+      "groups": [
+        "gold"
+      ],
+      "plugins": {}
+    },
+    "app reports-app": {
+      "groups": [
+        "silver"
+      ],
+      "plugins": {}
+    },
+    "group gold": {
+      "plugins": {
+        "rate-limiting-advanced": "a63a74d3c7dc",
+        "response-transformer": "91f3d019a198"
+      }
+    },
+    "group silver": {
+      "plugins": {
+        "rate-limiting-advanced": "f88f7180a0a6",
+        "response-transformer": "a9e3be74c13a"
+      }
+    },
+    "route cached-route": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/cached"
+      ],
+      "plugins": {
+        "correlation-id": "dcd1ae0ca789",
+        "file-log": "ebb68b79baf5",
+        "openid-connect": "b758b020bcc1",
+        "post-function": "5bd4ceb810d5",
+        "pre-function": "c0594d96afdb",
+        "proxy-cache": "64f43e7c118a",
+        "request-transformer": "574a251d0988"
+      },
+      "protocols": [
+        "https"
+      ],
+      "service": "httpbin"
+    },
+    "route demo-route": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/demo"
+      ],
+      "plugins": {},
+      "protocols": [
+        "https"
+      ],
+      "service": "demo"
+    },
+    "route health": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/health"
+      ],
+      "plugins": {
+        "request-termination": "24da4067b390"
+      },
+      "protocols": [
+        "https"
+      ],
+      "service": null
+    },
+    "route httpbin-route": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/httpbin"
+      ],
+      "plugins": {
+        "correlation-id": "dcd1ae0ca789",
+        "file-log": "ebb68b79baf5",
+        "openid-connect": "b758b020bcc1",
+        "post-function": "5bd4ceb810d5",
+        "pre-function": "c0594d96afdb",
+        "request-transformer": "574a251d0988"
+      },
+      "protocols": [
+        "https"
+      ],
+      "service": "httpbin"
+    }
+  },
+  "west": {
+    "app kong-api": {
+      "groups": [
+        "gold"
+      ],
+      "plugins": {}
+    },
+    "app reports-app": {
+      "groups": [
+        "silver"
+      ],
+      "plugins": {}
+    },
+    "group gold": {
+      "plugins": {
+        "rate-limiting-advanced": "a63a74d3c7dc",
+        "response-transformer": "91f3d019a198"
+      }
+    },
+    "group silver": {
+      "plugins": {
+        "rate-limiting-advanced": "f88f7180a0a6",
+        "response-transformer": "a9e3be74c13a"
+      }
+    },
+    "route cached-route": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/cached"
+      ],
+      "plugins": {
+        "correlation-id": "dcd1ae0ca789",
+        "file-log": "ebb68b79baf5",
+        "openid-connect": "b758b020bcc1",
+        "post-function": "5bd4ceb810d5",
+        "pre-function": "c0594d96afdb",
+        "proxy-cache": "64f43e7c118a",
+        "request-transformer": "574a251d0988"
+      },
+      "protocols": [
+        "https"
+      ],
+      "service": "httpbin"
+    },
+    "route demo-route": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/demo"
+      ],
+      "plugins": {},
+      "protocols": [
+        "https"
+      ],
+      "service": "demo"
+    },
+    "route health": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/health"
+      ],
+      "plugins": {
+        "request-termination": "24da4067b390"
+      },
+      "protocols": [
+        "https"
+      ],
+      "service": null
+    },
+    "route httpbin-route": {
+      "hosts": null,
+      "methods": null,
+      "paths": [
+        "/httpbin"
+      ],
+      "plugins": {
+        "correlation-id": "dcd1ae0ca789",
+        "file-log": "ebb68b79baf5",
+        "openid-connect": "b758b020bcc1",
+        "post-function": "5bd4ceb810d5",
+        "pre-function": "c0594d96afdb",
+        "request-transformer": "574a251d0988"
+      },
+      "protocols": [
+        "https"
+      ],
+      "service": "httpbin"
+    }
+  }
+}
