@@ -480,6 +480,26 @@ One JSON entry per request on stdout, holding request, response, latencies, rout
 service. `Authorization` and `Cookie` headers are removed. Bodies are truncated to 2,000
 characters.
 
+### Timeouts and retries
+
+Set on the `httpbin` service. Each timeout applies to one attempt, not to the whole request.
+
+| Setting | Value | Limits |
+|---|---|---|
+| `connect_timeout` | 2 seconds | Opening the connection |
+| `write_timeout` | 3 seconds | Each pause while sending the request |
+| `read_timeout` | 3 seconds | Each pause while waiting for the response |
+| `retries` | 1 | Extra attempts after a failed connection or a timeout |
+
+- **Timeouts and retries multiply.** A slow `GET` takes up to 3 seconds x 2 attempts = 6 seconds
+  before the caller gets `504`. With 5 retries it would be 18.
+- **`POST` and `PATCH` are not retried after the backend has received them**, because repeating
+  one could create a second order or payment. They fail after 3 seconds.
+- **Error responses such as `500` and `503` are not retried.** Only connection failures and
+  timeouts are.
+- Keep the total below HAProxy's 30-second `timeout server`, or HAProxy gives up first.
+- For one slow route, use the `upstream-timeout` plugin on that route. It overrides these values.
+
 ### Upstream `demo-backends`
 
 The `demo` service (`/demo`) points to an upstream, not to a host. The upstream has two targets,
@@ -565,6 +585,16 @@ code -X POST $BASE/httpbin/post -H "Authorization: Bearer $TOKEN" \
 
 Expected output: `200`, `401`, `400`, `200`, `200`.
 
+### Timeouts
+
+```bash
+slow() { curl -sk -o /dev/null -w "%{http_code} after %{time_total}s\n" "$@" -H "Authorization: Bearer $TOKEN"; }
+
+slow https://localhost:9443/httpbin/delay/1             # 200 after about 1 second
+slow https://localhost:9443/httpbin/delay/10            # 504 after about 6: tried twice
+slow -X POST https://localhost:9443/httpbin/delay/10    # 504 after about 3: tried once
+```
+
 ### Backend load balancing
 
 ```bash
@@ -600,13 +630,15 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | `/health` live in both regions | Confirmed (HAProxy routes only to nodes that pass it) |
 | HTTPS on HAProxy | Confirmed on the gateway |
 | Failover and recovery | Confirmed with mock gateways only |
-| Load balancing between `backend-a` and `backend-b` | Configured; results not recorded |
+| Load balancing between `backend-a` and `backend-b` | Confirmed on the gateway |
+| Removing and restoring a failed backend | Configured; results not recorded |
+| Timeouts and retries | Configured; results not recorded |
 | Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
 | Token removed before the upstream; `X-Client-Name` and correlation ID passed on | Confirmed on the gateway |
 | `kong-api` matched to its consumer, identity headers sent upstream | Confirmed on the gateway |
 | `X-Tier` headers, `reports-app` access, `403` for unknown apps, `429` over the limit | Configured; results not recorded |
 | `400` for a bad client name, combined log entry | Lua logic tested outside Kong; end-to-end results not recorded |
-| West data plane connected to `kong-dp-west` | Configured; connection not recorded |
+| Each region updates separately, from its own control plane | Confirmed on the gateway |
 | Deploy to Konnect workflow, one region at a time | Written and linted; no completed run recorded |
 | Terraform import of existing resources | Written; not yet applied, so there is no state file |
 
@@ -682,6 +714,7 @@ Append `backup` to the `server west` line in `haproxy.cfg`, then run `docker res
 | `403` with a valid token | The calling app has no consumer in that region | Check `azp` in the token against `custom_id`; deploy both regions |
 | `X-Tier` or access differs between requests | Only one region has the latest configuration | Check `X-Region`, then deploy the other region |
 | `429` | The app has reached its tier's limit | Wait for the seconds in `Retry-After`, or move the app to another tier |
+| `504` from Kong | The backend was slower than `read_timeout` on every attempt | Fix the slow call first; raise the timeout only if it is meant to be slow |
 | `405` HTML page | Response from httpbin: method and path do not match | GET `/get`, POST `/post` |
 | `503` from Kong on `/demo` | Every target is unhealthy, or the backends are not installed in that region | `kubectl get pods -n backends` in both clusters |
 | `503` from HAProxy | Neither region passes `/health` | Check 9404, the pods, and that `/health` is synced |
