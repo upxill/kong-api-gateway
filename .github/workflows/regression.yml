@@ -1,0 +1,63 @@
+name: Regression tests
+
+# Started by hand: Actions > Regression tests > Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      call_gateway:
+        description: Also call every route (needs the runner on the Mac)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# The calls use up rate limits, so never run two at once
+concurrency:
+  group: regression
+  cancel-in-progress: false
+
+env:
+  DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+  DECK_KONNECT_ADDR: https://us.api.konghq.com
+
+jobs:
+  setup:
+    name: Compare the setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: kong/setup-deck@v1
+        with:
+          deck-version: "1.70.1"
+      - name: Pull the routes from Kong and compare them with the baseline
+        run: python3 tests/regression.py --setup
+
+  calls:
+    name: Call every route
+    # Run even if the comparison failed: both results are useful
+    if: ${{ !cancelled() && inputs.call_gateway && github.ref == 'refs/heads/main' }}
+    needs: setup
+    # A self-hosted runner on the Mac, because GitHub cannot reach Minikube
+    runs-on: [self-hosted, kong-mac]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Find Homebrew tools
+        run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+      - name: Check that the gateway is up
+        run: |
+          if ! curl -skf -o /dev/null --max-time 10 https://localhost:9443/health; then
+            echo "::error::The gateway does not answer. Start Docker, both clusters and kong-lb on the Mac."
+            exit 1
+          fi
+      - name: Pull the routes from Kong and call each one
+        env:
+          CLIENT_SECRET: ${{ secrets.KONG_API_SECRET }}
+        run: |
+          if [ -z "$CLIENT_SECRET" ]; then
+            echo "::error::The repository secret KONG_API_SECRET is missing"
+            exit 1
+          fi
+          python3 tests/regression.py
