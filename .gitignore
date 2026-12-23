@@ -36,6 +36,3 @@ __pycache__/
 
 # GitHub Actions runner. Holds credentials, and belongs outside this folder.
 actions-runner/
-
-# Regression results, replaced on every run
-tests/report.csv
