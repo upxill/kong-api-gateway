@@ -8,15 +8,19 @@
 
 1. Reads routes, services, plugins and consumers of each region from Konnect, using decK.
 2. Compares them with tests/baseline.json, so a route or plugin that disappears is noticed.
-3. Calls every route in every region. What it expects comes from the plugins on that route.
+3. Calls every endpoint in every region, prints its status codes, and saves them in
+   tests/report.csv. What it expects comes from the plugins on that route. Kong knows only the
+   start of each address, so the complete ones come from the API descriptions in portal/.
 
 Needs decK, DECK_KONNECT_TOKEN and, for the calls with a token, TOKEN or CLIENT_SECRET.
 Only GET, HEAD and OPTIONS are sent with a token, so testing cannot change data.
 """
 import base64
+import csv
 import hashlib
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -27,7 +31,11 @@ from pathlib import Path
 
 CONTROL_PLANES = {"east": "kong-dp-east", "west": "kong-dp-west"}
 BASE = urllib.parse.urlsplit(os.environ.get("BASE_URL", "https://localhost:9443"))
-BASELINE = Path(__file__).resolve().parent / "baseline.json"
+HERE = Path(__file__).resolve().parent
+BASELINE = HERE / "baseline.json"
+REPORT = HERE / "report.csv"
+DESCRIPTIONS = HERE.parent / "portal"
+SAFE = ("GET", "HEAD", "OPTIONS")
 TENANT = "d2b71c13-af02-4110-8fba-7459cec3dd52"
 CLIENT_ID = "f23750c7-ecd1-4ab7-b9cd-18b340dd67eb"
 LOGIN_PLUGINS = {
@@ -169,6 +177,45 @@ def compare(old, new, old_name, new_name):
     return problems, notes
 
 
+# --- Find the complete endpoints ---
+
+def described_endpoints():
+    """Read (method, path) pairs from portal/*-api.yaml, with example values filled in."""
+    found = []
+    for file in sorted(DESCRIPTIONS.glob("*-api.yaml")):
+        text = file.read_text()
+        section = re.search(r"^paths:\n(.*?)(?=^\S|\Z)", text, re.M | re.S)
+        for path, operations in re.findall(r"^  (/\S*):\n((?:    .*\n?|\n)*)", section.group(1) if section else "", re.M):
+            for method, details in re.findall(
+                    r"^    (get|put|post|delete|patch|head|options):\n((?:      .*\n?|\n)*)", operations, re.M):
+                address = path
+                for name in re.findall(r"{(\w+)}", path):
+                    example = re.search(rf"- name: {name}\n(?:          .*\n)*?          example: (\S+)", details)
+                    if example:
+                        address = address.replace(f"{{{name}}}", example.group(1))
+                if "{" not in address:
+                    found.append((method.upper(), address))
+    return found
+
+
+def endpoints_of(region):
+    """Every endpoint to call: the base path of each route, then the described ones."""
+    targets = []
+    for name, route in region.routes.items():
+        for path in route["paths"]:
+            method = next((m for m in SAFE if m in (route["methods"] or ["GET"])), (route["methods"] or ["GET"])[0])
+            targets.append((name, method, path))
+    prefixes = sorted(((path, name) for name, route in region.routes.items() for path in route["paths"]
+                       if not path.startswith("~")), key=lambda item: -len(item[0]))
+    for method, address in described_endpoints():
+        owner = next((name for path, name in prefixes if address.startswith(path)), None)
+        if owner is None:
+            targets.append((None, method, address))
+        elif (owner, method, address) not in targets:
+            targets.append((owner, method, address))
+    return sorted(targets, key=lambda item: (item[2], item[1]))
+
+
 # --- Call the gateway ---
 
 class Reply:
@@ -180,34 +227,40 @@ class Reply:
 
 
 def send(route, token=None):
-    method = next((m for m in ("GET", "HEAD", "OPTIONS") if m in (route["methods"] or ["GET"])),
-                  None if token else (route["methods"] or ["GET"])[0])
     headers = {"Host": route["hosts"][0].replace("*", "test")} if route["hosts"] else {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     connection = HTTPSConnection(BASE.hostname, BASE.port or 443, context=TLS, timeout=60)
     try:
-        connection.request(method, route["path"], headers=headers)
+        connection.request(route["method"], route["path"], headers=headers)
         response = connection.getresponse()
         return Reply(response, response.read().decode(errors="replace"))
     finally:
         connection.close()
 
 
+answers = {}  # what each region already answered, so no request is sent twice
+
+
 def ask(route, region, token=None):
     """Repeat the call until the wanted region answers. Wait once if a rate limit is used up."""
+    known = answers.setdefault((route["method"], route["path"], bool(token)), {})
     waited = False
     for _ in range(8):
+        if region in known:
+            route["status"] = known[region].status
+            return known[region]
         reply = send(route, token)
-        if reply.region != region:
-            continue
         if reply.status == 429 and not waited:
             wait = int(reply.headers.get("retry-after", 60)) + 1
             print(f"        rate limit in use, waiting {wait}s", flush=True)
             time.sleep(wait)
             waited = True
             continue
-        return reply
+        known[reply.region] = reply
+    if region in known:
+        route["status"] = known[region].status
+        return known[region]
     raise AssertionError("this region did not answer")
 
 
@@ -298,11 +351,53 @@ def check_with_token(route, region_name, region, token):
     return ", ".join(seen)
 
 
-def attempt(label, test, *arguments):
+def attempt(test, target, *arguments):
+    """Return the status code and, if something is wrong, the reason."""
+    target.pop("status", None)
     try:
-        report("PASS", f"{label}: {test(*arguments)}")
+        test(target, *arguments)
+        results["PASS"] += 1
+        return target["status"], None
     except (AssertionError, OSError, HTTPException, ValueError) as error:
-        report("FAIL", f"{label}: {error}")
+        results["FAIL"] += 1
+        return target.get("status", "none"), str(error)
+
+
+def test_endpoint(region_name, region, name, method, path, token):
+    """Call one endpoint without and with a token, and return a line for the report."""
+    line = {"result": "PASS", "region": region_name, "method": method, "endpoint": BASE.geturl().rstrip("/") + path,
+            "route": name or "", "status_without_token": "-", "status_with_token": "-", "reason": ""}
+
+    def skip(reason):
+        results["SKIP"] += 1
+        line["reason"] = line["reason"] or reason
+
+    if name is None:
+        results["FAIL"] += 1
+        return {**line, "result": "FAIL", "reason": "described in portal/, but Kong has no route for it"}
+    target = {**region.routes[name], "path": path, "method": method}
+    login = login_of(target)
+    if path.startswith("~"):
+        skip("a regex path needs an example address")
+        return {**line, "result": "SKIP"}
+    reasons = []
+    if login or method in SAFE:
+        line["status_without_token"], reason = attempt(check_without_token, target, region_name)
+        reasons.append(reason)
+    else:
+        skip("open route, and this method can change data")
+    if login == ["openid-connect"] and method in SAFE and token:
+        line["status_with_token"], reason = attempt(check_with_token, target, region_name, region, token)
+        reasons.append(reason)
+    elif login and method not in SAFE:
+        line["status_with_token"] = "not sent"
+    elif login:
+        line["status_with_token"] = "skipped"
+        skip("set TOKEN or CLIENT_SECRET" if login == ["openid-connect"] else f"no credentials for {login[0]}")
+    reasons = [reason for reason in reasons if reason]
+    if reasons:
+        line.update(result="FAIL", reason="; ".join(reasons))
+    return line
 
 
 def finish():
@@ -358,26 +453,21 @@ def main():
         finish()
 
     token = get_token()
+    lines = []
+    print(f"\nCalling every endpoint\n  {'':<4}  {'REGION':<6}  {'METHOD':<7} {'NO TOKEN':<9} {'TOKEN':<9} ENDPOINT")
     for region_name, region in regions.items():
-        for route_name, route in region.routes.items():
-            for path in route["paths"]:
-                print(f"\n{region_name}  {route_name}  {path}")
-                if path.startswith("~"):
-                    report("SKIP", "a regex path needs an example address")
-                    continue
-                target = {**route, "path": path}
-                attempt("without a token", check_without_token, target, region_name)
-                if not login_of(route):
-                    continue
-                if login_of(route) != ["openid-connect"]:
-                    report("SKIP", f"with a login: no credentials for {', '.join(login_of(route))}")
-                elif not token:
-                    report("SKIP", "with a token: set TOKEN or CLIENT_SECRET")
-                elif not {"GET", "HEAD", "OPTIONS"} & set(route["methods"] or ["GET"]):
-                    report("SKIP", "with a token: this route only has methods that can change data")
-                else:
-                    attempt("with a token", check_with_token, target, region_name, region, token)
-
+        for name, method, path in endpoints_of(region):
+            line = test_endpoint(region_name, region, name, method, path, token)
+            lines.append(line)
+            print(f"  {line['result']}  {region_name:<6}  {method:<7} {line['status_without_token']!s:<9} "
+                  f"{line['status_with_token']!s:<9} {line['endpoint']}", flush=True)
+            if line["result"] == "FAIL":
+                print(f"        why: {line['reason']}")
+    with REPORT.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(lines[0]))
+        writer.writeheader()
+        writer.writerows(lines)
+    print(f"\nSaved {len(lines)} results in tests/{REPORT.name}")
     finish()
 
 
