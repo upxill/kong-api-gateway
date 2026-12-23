@@ -33,3 +33,6 @@ kubeconfig
 *.tfstate.lock.info
 crash*.log
 __pycache__/
+
+# GitHub Actions runner. Holds credentials, and belongs outside this folder.
+actions-runner/
