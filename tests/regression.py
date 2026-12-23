@@ -4,7 +4,8 @@
     python3 tests/regression.py            pull the live setup, compare, and test every route
     python3 tests/regression.py --list     only show what would be tested
     python3 tests/regression.py --save     accept the current setup as the baseline
-    python3 tests/regression.py --setup    only compare the setup, without calling the gateway
+    python3 tests/regression.py --setup    compare the setup and show the saved status codes, without
+                                           calling the gateway. This is what GitHub runs.
 
 1. Reads routes, services, plugins and consumers of each region from Konnect, using decK.
 2. Compares them with tests/baseline.json, so a route or plugin that disappears is noticed.
@@ -400,6 +401,36 @@ def test_endpoint(region_name, region, name, method, path, token):
     return line
 
 
+def show(line):
+    print(f"  {line['result']:<4}  {line['region']:<6}  {line['method']:<7} {line['status_without_token']!s:<9} "
+          f"{line['status_with_token']!s:<9} {line['endpoint']}", flush=True)
+    if line["result"] == "FAIL":
+        print(f"        why: {line['reason']}")
+
+
+HEADINGS = f"  {'':<4}  {'REGION':<6}  {'METHOD':<7} {'NO TOKEN':<9} {'TOKEN':<9} ENDPOINT"
+
+
+def show_saved(regions):
+    """Print the status codes from the last full run, and point out endpoints it did not cover."""
+    if not REPORT.exists():
+        print(f"\nStatus codes\n  NOTE  no tests/{REPORT.name} yet. Do a full run and commit it.")
+        return
+    with REPORT.open(newline="") as file:
+        lines = list(csv.DictReader(file))
+    when = lines[0].get("tested_at") if lines else None
+    print(f"\nStatus codes from the last full run, {when or 'time unknown'} (not called now)\n{HEADINGS}")
+    for line in lines:
+        show(line)
+        results[line["result"]] += 1
+    tested = {(line["region"], line["method"], urllib.parse.urlsplit(line["endpoint"]).path) for line in lines}
+    live = {(name, method, path) for name, region in regions.items() for _, method, path in endpoints_of(region)}
+    for name, method, path in sorted(live - tested):
+        report("SKIP", f"{name}  {method} {path} is new and was not in that run")
+    for name, method, path in sorted(tested - live):
+        print(f"  NOTE  {name}  {method} {path} was tested then, but no longer exists")
+
+
 def finish():
     print(f"\n{results['PASS']} passed, {results['FAIL']} failed, {results['SKIP']} skipped")
     sys.exit(bool(results["FAIL"]))
@@ -450,24 +481,23 @@ def main():
         report("PASS", "both regions have the same routes, plugins, tiers and apps")
 
     if "--setup" in sys.argv:
+        show_saved(regions)
         finish()
 
     token = get_token()
     lines = []
-    print(f"\nCalling every endpoint\n  {'':<4}  {'REGION':<6}  {'METHOD':<7} {'NO TOKEN':<9} {'TOKEN':<9} ENDPOINT")
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    print(f"\nCalling every endpoint\n{HEADINGS}")
     for region_name, region in regions.items():
         for name, method, path in endpoints_of(region):
-            line = test_endpoint(region_name, region, name, method, path, token)
+            line = {**test_endpoint(region_name, region, name, method, path, token), "tested_at": when}
             lines.append(line)
-            print(f"  {line['result']}  {region_name:<6}  {method:<7} {line['status_without_token']!s:<9} "
-                  f"{line['status_with_token']!s:<9} {line['endpoint']}", flush=True)
-            if line["result"] == "FAIL":
-                print(f"        why: {line['reason']}")
+            show(line)
     with REPORT.open("w", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=list(lines[0]))
         writer.writeheader()
         writer.writerows(lines)
-    print(f"\nSaved {len(lines)} results in tests/{REPORT.name}")
+    print(f"\nSaved {len(lines)} results in tests/{REPORT.name}. Commit it to show them on GitHub.")
     finish()
 
 

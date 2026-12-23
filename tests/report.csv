@@ -1,0 +1,31 @@
+result,region,method,endpoint,route,status_without_token,status_with_token,reason,tested_at
+PASS,east,GET,https://localhost:9443/cached,cached-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/cached/delay/2,cached-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/demo,demo-route,200,-,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/health,health,200,-,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin/anything,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin/delay/1,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,DELETE,https://localhost:9443/httpbin/delete,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin/get,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin/headers,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,PATCH,https://localhost:9443/httpbin/patch,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,east,POST,https://localhost:9443/httpbin/post,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,east,PUT,https://localhost:9443/httpbin/put,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin/status/200,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,east,GET,https://localhost:9443/httpbin/uuid,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/cached,cached-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/cached/delay/2,cached-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/demo,demo-route,200,-,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/health,health,200,-,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin/anything,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin/delay/1,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,DELETE,https://localhost:9443/httpbin/delete,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin/get,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin/headers,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,PATCH,https://localhost:9443/httpbin/patch,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,west,POST,https://localhost:9443/httpbin/post,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,west,PUT,https://localhost:9443/httpbin/put,httpbin-route,401,not sent,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin/status/200,httpbin-route,401,200,,2026-12-23 02:44 UTC
+PASS,west,GET,https://localhost:9443/httpbin/uuid,httpbin-route,401,200,,2026-12-23 02:44 UTC

@@ -131,7 +131,7 @@ Consequences:
 | `portal/getting-access.md`, `home.md` | Other pages of the developer portal | Yes | Yes |
 | `portal/setup-portal.py` | Creates or updates the portal in Konnect | Rarely | Yes |
 | `tests/regression.py` | Finds every route in Kong and tests it | Rarely | Yes |
-| `tests/report.csv` | **Generated.** Every endpoint and its status codes from the last run | No | No |
+| `tests/report.csv` | **Generated.** Every endpoint and its status codes from the last full run | No | Yes |
 | `tests/baseline.json` | **Generated.** The accepted setup, without secrets | No, use `--save` | Yes |
 | `docs/architecture.svg` | Architecture diagram used in this document | Yes | Yes |
 | `.github/workflows/checks.yml` | CI: validates every change, previews it on pull requests | Yes | Yes |
@@ -641,14 +641,16 @@ It needs `DECK_KONNECT_TOKEN`, and `CLIENT_SECRET` for the calls with a token.
 - Kong only knows the start of each address, such as `/httpbin`. The complete endpoints, such as
   `/httpbin/get`, come from the API descriptions in `portal/`. Add new ones there to have them tested.
 - Each line shows the endpoint with the status code it returned without a token and with one. The same
-  results are saved in `tests/report.csv`, which each run replaces and Git ignores.
+  results are saved in `tests/report.csv`, which each full run replaces. Commit it, so GitHub can show it.
 - Regex routes are skipped, because they need an example address.
 - With a token it sends only `GET`, `HEAD` or `OPTIONS`, so it cannot change data.
 
-**From GitHub:** Actions > Regression tests > Run workflow. It runs the `--setup` comparison and needs
-only the `KONNECT_TOKEN` secret. It finds lost routes, plugins and apps, and differences between the
-regions. It does not send requests, because GitHub cannot reach this gateway, so it cannot tell
-whether a login or limit really works. Run the full test on this Mac for that.
+**From GitHub:** Actions > Regression tests > Run workflow. It needs only the `KONNECT_TOKEN` secret.
+
+- **Checked live:** lost routes, plugins and apps, and differences between the regions.
+- **Shown from `tests/report.csv`:** every endpoint with its status codes, and when they were tested.
+  GitHub cannot reach this gateway, so these come from the last full run on this Mac. A failure in that
+  file fails the workflow, and an endpoint that is not in it is reported as skipped.
 
 ### Test matrix
 
