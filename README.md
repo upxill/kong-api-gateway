@@ -85,13 +85,14 @@ Plugins run by priority, not by their order in the file.
 | 2 | `correlation-id` | access | Keeps the caller's `X-Correlation-ID` or generates a UUID | |
 | 3 | `openid-connect` | access | Checks JWT signature, issuer, expiry and audience, then finds the consumer for the calling app | `401` bad token, `403` unknown app |
 | 4 | `rate-limiting-advanced` | access | Counts the request against the consumer's tier | `429` |
-| 5 | `post-function` | access | Removes `Authorization`; captures the request body | |
+| 5 | `request-transformer` | access | Removes `Authorization` | |
+| 6 | `proxy-cache` | access | On `/cached` only: answers from memory if it has a fresh copy | |
+| 7 | `post-function` | access | Captures the request body for the log | |
 | | *upstream call* | | | |
-| 6 | `correlation-id` | header_filter | Returns the ID to the caller | |
-| 7 | `response-transformer` | header_filter | Adds `X-Tier` for the consumer's group | |
-| 8 | `post-function` | header_filter | Adds `X-Processed-By` | |
-| 9 | `post-function` | body_filter | Captures the response body | |
-| 10 | `file-log` | log | Writes one JSON entry to stdout | |
+| 8 | `correlation-id` | header_filter | Returns the ID to the caller | |
+| 9 | `response-transformer` | header_filter | Adds `X-Tier` and `X-Processed-By` for the consumer's group | |
+| 10 | `post-function` | body_filter | Captures the response body for the log | |
+| 11 | `file-log` | log | Writes one JSON entry to stdout | |
 
 Consequences:
 
@@ -111,7 +112,6 @@ Consequences:
 | `kong.template.yaml` | Services, routes, upstreams, consumers, groups and plugins, with `@lua/...` placeholders | Yes | Yes |
 | `lua/pre-access.lua` | `pre-function`, access phase | Yes | Yes |
 | `lua/post-access.lua` | `post-function`, access phase | Yes | Yes |
-| `lua/post-header-filter.lua` | `post-function`, header_filter phase | Yes | Yes |
 | `lua/post-body-filter.lua` | `post-function`, body_filter phase | Yes | Yes |
 | `build.py` | Inlines the Lua and writes one decK file per region | Rarely | Yes |
 | `kong.east.yaml` | **Generated.** East, control plane `kong-dp-east`. | No | Yes |
@@ -462,7 +462,33 @@ A plugin with `consumer_group: gold` runs only for consumers in that group. Each
 - `namespace` is set explicitly, because otherwise it is regenerated on every decK update.
 - These limits are low so they are easy to reach. Raise them for real use.
 
+### request-transformer and response-transformer
+
+Built-in replacements for custom Lua.
+
+- `request-transformer` removes the `Authorization` header after the token has been checked. The
+  OIDC plugin's `hide_credentials` is also on.
+- `response-transformer` adds `X-Tier` and `X-Processed-By`. Both are listed in each tier.
+  **Kong runs only one instance of a plugin per request**, and one on a consumer group wins over
+  one on a service, so a separate service-level instance would never run for these callers.
+
+### proxy-cache on `/cached`
+
+`/cached` reaches the same backend as `/httpbin`, but Kong reuses answers for 30 seconds.
+`X-Cache-Status` shows `Miss`, `Hit`, `Refresh` or `Bypass`.
+
+- Only `GET` requests with a `200` JSON answer are stored.
+- **Copies are separate for each consumer**, so one app never gets another's answer. A consumer is
+  an app, though, not a person. Do not cache answers that differ between users of the same app.
+- The token check and the rate limit run first, so cached answers need a valid token and count
+  towards the limit.
+- Each Kong node keeps its own copies in memory, and loses them when it restarts. Sharing them
+  needs `proxy-cache-advanced` with Redis.
+- With this setup, copies cannot be cleared by hand. Keep `cache_ttl` short enough to wait out.
+
 ### pre-function and post-function
+
+Used only where no built-in plugin fits: checking `X-Client-Name`, and copying bodies to the log.
 
 Lua only, running in Kong's sandbox. Call `kong.response.exit` only in the access phase.
 Anyone who can edit these plugins can run code on the gateway, so restrict that permission.
@@ -595,6 +621,17 @@ slow https://localhost:9443/httpbin/delay/10            # 504 after about 6: tri
 slow -X POST https://localhost:9443/httpbin/delay/10    # 504 after about 3: tried once
 ```
 
+### Caching
+
+```bash
+cached() { curl -sk -o /dev/null -D - -w "%{time_total}s\n" https://localhost:9443/cached/delay/2 -H "Authorization: Bearer $TOKEN" | tr -d '\r' | grep -iE "^HTTP|x-region|x-cache-status|s$" | xargs; }
+
+for i in {1..4}; do cached; done
+```
+
+The first call to each region is a `Miss` and takes about 2 seconds. The next ones are a `Hit` and
+return almost at once. After 30 seconds, Kong fetches a new copy.
+
 ### Backend load balancing
 
 ```bash
@@ -632,7 +669,8 @@ HAProxy probes every 3 seconds and changes a node's state after two consecutive 
 | Failover and recovery | Confirmed with mock gateways only |
 | Load balancing between `backend-a` and `backend-b` | Confirmed on the gateway |
 | Removing and restoring a failed backend | Configured; results not recorded |
-| Timeouts and retries | Configured; results not recorded |
+| Timeouts and retries: `GET` tried twice, `POST` once | Confirmed on the gateway |
+| Caching, and token removal with built-in plugins | Configured; results not recorded |
 | Pull request validation (Lua, decK, Helm, HAProxy) | Confirmed: the job has passed on GitHub |
 | Token removed before the upstream; `X-Client-Name` and correlation ID passed on | Confirmed on the gateway |
 | `kong-api` matched to its consumer, identity headers sent upstream | Confirmed on the gateway |
@@ -755,6 +793,7 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Minikube instead of AKS, for now | The subscription had 0 vCPU quota for `Standard_D2s_v5` in `eastus2`, and no `D2s` size was available there | No real infrastructure isolation |
 | JWT validation at the gateway | Stateless and fast; no call to Entra per request | A token stays valid until it expires |
 | Consumer required for every caller | Known callers only; each can be tiered or revoked at the gateway | Each new app needs a configuration change and a deployment |
+| Built-in plugins before custom Lua | Less code to test and maintain | Kong's precedence rules decide which instance runs |
 | Lua files plus a build step | Reviewable code, kept apart from configuration | One extra step before each sync |
 | Lua rather than Python plugins | Kong's documentation is inconsistent on Python plugin support with Konnect | Heavier logic needs a separate service |
 | One combined log entry per request | No request/response joining; includes latencies | Written only when the request completes |
@@ -769,7 +808,7 @@ stop deletions made outside Terraform, so remove `terraform/terraform.tfstate` a
 | Gap | Risk | Remediation |
 |---|---|---|
 | Bodies are logged | Personal data or credentials in logs | Remove capture from `post-access.lua` and the `body_filter` block, or mask fields |
-| Tokens are also accepted in the query string and body (`bearer_token_param_type`) | Tokens can reach logs and upstreams; only the `Authorization` header is removed | Set it to `header` only |
+| Tokens are also accepted in the query string and body (`bearer_token_param_type`) | Tokens in a URL can reach logs | Set it to `header` only |
 | No role or scope check | A registered app can call every route and method | Define app roles, set `roles_required`, or restrict routes by group |
 | `kong-api` is both the API and a caller | Its secret and access cannot be managed separately from the API | Give that caller its own app, then remove the `kong-api` consumer |
 | `reports-app` is not in Terraform | It can drift or be lost | Add calling apps to `terraform/main.tf`, without their secrets |
