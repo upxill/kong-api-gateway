@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 850" width="1240" height="850" role="img" aria-labelledby="ti de" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" xmlns:c2pa="http://c2pa.org/manifest">
-<title id="ti">Kong hybrid gateway architecture</title><desc id="de">A client gets a token from Entra ID and calls HAProxy, which shares requests between two Kong data planes, east and west. Both receive configuration from Konnect and proxy to httpbin.</desc><defs>
+<title id="ti">Kong API gateway architecture</title><desc id="de">A client gets a token from Entra ID and calls HAProxy, which shares requests between two Kong data planes, east and west. Both receive configuration from Konnect and proxy to httpbin.</desc><defs>
 <marker id="t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1f5fbf"/></marker>
 <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7a5195"/></marker>
 </defs><rect width="1240" height="850" fill="#fff"/>
