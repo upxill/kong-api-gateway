@@ -1,4 +1,4 @@
-# Kong Hybrid Gateway: Konnect control plane, self-managed data planes
+# Kong API Gateway: Konnect control plane, self-managed data planes
 
 Reference implementation of a Kong Gateway 3.16 hybrid deployment. Konnect hosts the
 control planes, one per region. Two self-managed data planes run on separate Minikube clusters
@@ -27,7 +27,7 @@ availability: everything shares one laptop. See [Production target](#10-producti
 
 ## 1. Architecture
 
-![Kong hybrid gateway: a client gets a token from Entra ID and calls HAProxy, which balances across the east and west Kong data planes. Both take configuration from Konnect and proxy to httpbin.](docs/architecture.svg)
+![Kong API gateway: a client gets a token from Entra ID and calls HAProxy, which balances across the east and west Kong data planes. Both take configuration from Konnect and proxy to httpbin.](docs/architecture.svg)
 
 | Component | Role | Production equivalent |
 |---|---|---|
@@ -371,6 +371,7 @@ planes: GitHub's runners cannot reach Minikube, so Helm and HAProxy changes stay
 | Checks | Pull request, push to `main` | Looks for committed keys; checks Lua syntax, that the generated files are up to date, and the decK, Helm and HAProxy files. Pull requests also show the Konnect diff for each region. |
 | Deploy to Konnect | Manual, `main` only, one region per run | Diffs, stops on deletions, syncs, then confirms that no drift remains. Runs queue, so the regions never deploy together. |
 | Regression tests | Manual | Pulls the routes from Kong, and compares them with the baseline and between regions |
+| Hurl tests | Manual, with a tunnel address | Calls every endpoint in `tests/api.hurl` through a temporary tunnel and lists the status codes |
 
 Setup: store a Konnect token as the repository secret `KONNECT_TOKEN`. Prefer a system
 account token limited to `kong-dp-east` and `kong-dp-west` over a personal one.
